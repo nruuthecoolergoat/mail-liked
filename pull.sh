@@ -39,6 +39,7 @@ check index.html "ntabs"                 "the notes tab strip"
 check index.html "duckduckgo.com/?q="    "search routing"
 check server.mjs "AutomationControlled"  "the stealth flags"
 check pull.sh    "google-chrome-stable"  "the dep restore block"
+check pull.sh    'VER%/}'                "the tor version guard"
 
 # --- dependencies: idempotent, cached, warn only, never block the start ---
 SUDO=""
@@ -71,13 +72,13 @@ fi
 [ -d node_modules/ws ] && echo "  ok   ws module" || echo "  WARN ws module missing"
 
 # display
-ensure Xvfb     Xvfb     xvfb
+ensure Xvfb      Xvfb     xvfb
 ensure x11-utils xdpyinfo x11-utils
-ensure lsof     lsof     lsof
+ensure lsof      lsof     lsof
 
-# tor stack (SKIP_TOR=1 to skip)
+# tor stack (SKIP_TOR=1 to skip, TOR_VER=x.y.z to pin a version)
 if [ "${SKIP_TOR:-0}" != 1 ]; then
-  ensure x11vnc    x11vnc    x11vnc
+  ensure x11vnc     x11vnc    x11vnc
   ensure websockify websockify python3-websockify websockify
   if [ -f /usr/share/novnc/core/rfb.js ]; then echo "  ok   novnc"
   else apt_any novnc && echo "  ok   novnc" || echo "  WARN novnc missing"; fi
@@ -90,23 +91,39 @@ if [ "${SKIP_TOR:-0}" != 1 ]; then
   if [ -x "$TORB" ]; then
     echo "  ok   tor browser"
   else
-    VER=$(curl -fsSL https://dist.torproject.org/torbrowser/ 2>/dev/null \
-      | grep -oE 'href="[0-9]+\.[0-9]+(\.[0-9]+)?/"' | sed 's/href="//;s/"//' \
-      | grep -vE '[ab]' | sort -V | tail -1)
+    VER="${TOR_VER:-}"
     if [ -z "$VER" ]; then
-      echo "  WARN tor browser — version lookup failed"
+      for _try in 1 2 3; do
+        VER=$(curl -fsSL --max-time 20 https://dist.torproject.org/torbrowser/ 2>/dev/null \
+          | grep -oE 'href="[0-9]+\.[0-9]+(\.[0-9]+)?/"' | sed 's#href="##; s#/"##' \
+          | grep -vE '[ab]' | sort -V | tail -1)
+        [ -n "$VER" ] && break
+        sleep 2
+      done
+    fi
+    VER="${VER%/}"
+    if ! echo "$VER" | grep -qE '^[0-9]+\.[0-9]+(\.[0-9]+)?$'; then
+      echo "  WARN tor browser — version lookup failed (set TOR_VER=x.y.z to pin one)"
     else
       F="tor-browser-linux-x86_64-$VER.tar.xz"
+      U="https://dist.torproject.org/torbrowser/$VER/$F"
       T=$(mktemp -d)
-      echo "  fetching tor browser $VER…"
-      if curl -fsSL -o "$T/$F" "https://dist.torproject.org/torbrowser/$VER/$F"; then
-        WANT=$(curl -fsSL "https://dist.torproject.org/torbrowser/$VER/sha256sums-signed-build.txt" 2>/dev/null | grep " $F\$" | cut -d' ' -f1)
+      echo "  fetching tor browser $VER (143 MB)…"
+      if curl -fsSL --retry 3 --max-time 900 -o "$T/$F" "$U"; then
+        WANT=$(curl -fsSL --max-time 20 "https://dist.torproject.org/torbrowser/$VER/sha256sums-signed-build.txt" 2>/dev/null \
+          | awk -v f="$F" '$2==f{print $1}')
         GOT=$(sha256sum "$T/$F" | cut -d' ' -f1)
-        if [ -n "$WANT" ] && [ "$WANT" != "$GOT" ]; then
-          echo "  WARN tor browser — sha256 mismatch"
+        if [ -z "$WANT" ]; then
+          echo "  WARN tor browser — no checksum published for $F, leaving it alone"
+        elif [ "$WANT" != "$GOT" ]; then
+          echo "  WARN tor browser — sha256 mismatch (want $WANT got $GOT)"
         else
           rm -rf .data/tor-browser
-          tar -xJf "$T/$F" -C .data && chmod +x "$TORB" && echo "  ok   tor browser $VER"
+          if tar -xJf "$T/$F" -C .data && chmod +x "$TORB" && [ -x "$TORB" ]; then
+            echo "  ok   tor browser $VER"
+          else
+            echo "  WARN tor browser — extract failed"
+          fi
         fi
       else
         echo "  WARN tor browser — download failed"
