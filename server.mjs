@@ -555,9 +555,62 @@ FR.waiters.clear();
 rest is plain patching of the loudest tells. plugins and mimeTypes have to be
 array-likes with item()/namedItem() — cloudflare's bot script calls both, and a
 bare Array throws there. */
-const STEALTH_JS = (() => { try { Object.defineProperty(Navigator.prototype, "webdriver", { get: () => false }); } catch (e) {} try { window.chrome = window.chrome || {}; window.chrome.runtime = window.chrome.runtime || {}; } catch (e) {} try { Object.defineProperty(Navigator.prototype, "languages", { get: () => ["en-US", "en"] }); Object.defineProperty(Navigator.prototype, "language", { get: () => "en-US" }); } catch (e) {} try { Object.defineProperty(Navigator.prototype, "hardwareConcurrency", { get: () => 8 }); Object.defineProperty(Navigator.prototype, "deviceMemory", { get: () => 8 }); } catch (e) {} try { const mk = (n, f) => { const o = Object.create(Plugin.prototype); Object.defineProperty(o, "name", { value: n }); Object.defineProperty(o, "filename", { value: f }); Object.defineProperty(o, "description", { value: "Portable Document Format" }); Object.defineProperty(o, "length", { value: 1 }); return o; }; if (!navigator.plugins || !navigator.plugins.length) { const list = [mk("PDF Viewer", "internal-pdf-viewer"), mk("Chrome PDF Viewer", "internal-pdf-viewer"), mk("Chromium PDF Viewer", "internal-pdf-viewer")]; list.item = i => list[i] || null; list.namedItem = n => list.find(p => p.name === n) || null; Object.defineProperty(Navigator.prototype, "plugins", { get: () => list }); } if (!navigator.mimeTypes || !navigator.mimeTypes.length) { const mt = []; mt.item = i => mt[i] || null; mt.namedItem = n => mt.find(m => m.type === n) || null; Object.defineProperty(Navigator.prototype, "mimeTypes", { get: () => mt }); } } catch (e) {} try { const q = navigator.permissions.query.bind(navigator.permissions); navigator.permissions.query = p => (p && p.name === "notifications") ? Promise.resolve({ state: Notification.permission, onchange: null }) : q(p); } catch (e) {} try { const gp = WebGLRenderingContext.prototype.getParameter; WebGLRenderingContext.prototype.getParameter = function (p) { if (p === 37445) return "Intel Inc."; if (p === 37446) return "Intel Iris OpenGL Engine"; return gp.call(this, p); }; } catch (e) {} })();;
 
-const CURSOR_JS = (() => { if (window.__vcurHook) return; window.__vcurHook = true; let raf = 0, lx = 0, ly = 0, last = ""; const send = () => { raf = 0; let c = "default"; try { const el = document.elementFromPoint(lx, ly); if (el) c = getComputedStyle(el).cursor || "default"; } catch (e) {} if (c === last) return; last = c; try { window.__vcur(c); } catch (e) {} }; const poke = e => { lx = e.clientX; ly = e.clientY; if (!raf) raf = requestAnimationFrame(send); }; addEventListener("mousemove", poke, { passive: true, capture: true }); addEventListener("scroll", () => { if (!raf) raf = requestAnimationFrame(send); }, { passive: true, capture: true }); addEventListener("mouseleave", () => { try { window.__vcur("default"); } catch (e) {} }, { passive: true }); })();;
+/* these two are PAGE source, not node code. evaluating them at module load
+   dies on window (and returns undefined even where it survives), so the body is
+   stringified at the call site instead. */
+const srcOf = fn => "(" + fn.toString() + ")()";
+
+function stealthBody() {
+  try { Object.defineProperty(Navigator.prototype, "webdriver", { get: () => false }); } catch (e) {}
+  try { window.chrome = window.chrome || {}; window.chrome.runtime = window.chrome.runtime || {}; } catch (e) {}
+  try { Object.defineProperty(Navigator.prototype, "languages", { get: () => ["en-US", "en"] }); Object.defineProperty(Navigator.prototype, "language", { get: () => "en-US" }); } catch (e) {}
+  try { Object.defineProperty(Navigator.prototype, "hardwareConcurrency", { get: () => 8 }); Object.defineProperty(Navigator.prototype, "deviceMemory", { get: () => 8 }); } catch (e) {}
+  try {
+    const mk = (n, f) => {
+      const o = Object.create(Plugin.prototype);
+      Object.defineProperty(o, "name", { value: n });
+      Object.defineProperty(o, "filename", { value: f });
+      Object.defineProperty(o, "description", { value: "Portable Document Format" });
+      Object.defineProperty(o, "length", { value: 1 });
+      return o;
+    };
+    /* only fill in what is empty - clobbering real ones with a bare Array broke
+       plugins.item(), which cloudflare's bot script calls */
+    if (!navigator.plugins || !navigator.plugins.length) {
+      const list = [mk("PDF Viewer", "internal-pdf-viewer"), mk("Chrome PDF Viewer", "internal-pdf-viewer"), mk("Chromium PDF Viewer", "internal-pdf-viewer")];
+      list.item = i => list[i] || null;
+      list.namedItem = n => list.find(p => p.name === n) || null;
+      Object.defineProperty(Navigator.prototype, "plugins", { get: () => list });
+    }
+    if (!navigator.mimeTypes || !navigator.mimeTypes.length) {
+      const mt = [];
+      mt.item = i => mt[i] || null;
+      mt.namedItem = n => mt.find(m => m.type === n) || null;
+      Object.defineProperty(Navigator.prototype, "mimeTypes", { get: () => mt });
+    }
+  } catch (e) {}
+  try { const q = navigator.permissions.query.bind(navigator.permissions); navigator.permissions.query = p => (p && p.name === "notifications") ? Promise.resolve({ state: Notification.permission, onchange: null }) : q(p); } catch (e) {}
+  try { const gp = WebGLRenderingContext.prototype.getParameter; WebGLRenderingContext.prototype.getParameter = function (p) { if (p === 37445) return "Intel Inc."; if (p === 37446) return "Intel Iris OpenGL Engine"; return gp.call(this, p); }; } catch (e) {}
+}
+
+function cursorBody() {
+  if (window.__vcurHook) return;
+  window.__vcurHook = true;
+  let raf = 0, lx = 0, ly = 0, last = "";
+  const send = () => {
+    raf = 0;
+    let c = "default";
+    try { const el = document.elementFromPoint(lx, ly); if (el) c = getComputedStyle(el).cursor || "default"; } catch (e) {}
+    if (c === last) return;
+    last = c;
+    try { window.__vcur(c); } catch (e) {}
+  };
+  const poke = e => { lx = e.clientX; ly = e.clientY; if (!raf) raf = requestAnimationFrame(send); };
+  addEventListener("mousemove", poke, { passive: true, capture: true });
+  addEventListener("scroll", () => { if (!raf) raf = requestAnimationFrame(send); }, { passive: true, capture: true });
+  addEventListener("mouseleave", () => { try { window.__vcur("default"); } catch (e) {} }, { passive: true });
+}
 
 function chromeBin() {
 if (process.env.CHROME_BIN && fs.existsSync(process.env.CHROME_BIN)) return process.env.CHROME_BIN;
@@ -684,10 +737,10 @@ await s.send("Emulation.setHardwareConcurrencyOverride", { hardwareConcurrency: 
 await s.send("Emulation.setTimezoneOverride", { timezoneId: "America/New_York" }, sid).catch(() => {});
 await s.send("Emulation.setLocaleOverride", { locale: "en-US" }, sid).catch(() => {});
 await s.send("Network.setExtraHTTPHeaders", { headers: { "accept-language": "en-US,en;q=0.9" } }, sid).catch(() => {});
-await s.send("Page.addScriptToEvaluateOnNewDocument", { source: STEALTH_JS }, sid).catch(() => {});
+await s.send("Page.addScriptToEvaluateOnNewDocument", { source: srcOf(stealthBody) }, sid).catch(() => {});
 await s.send("Runtime.addBinding", { name: "__vcur" }, sid).catch(() => {});
-await s.send("Page.addScriptToEvaluateOnNewDocument", { source: CURSOR_JS }, sid).catch(() => {});
-await s.send("Runtime.evaluate", { expression: CURSOR_JS }, sid).catch(() => {});
+await s.send("Page.addScriptToEvaluateOnNewDocument", { source: srcOf(cursorBody) }, sid).catch(() => {});
+await s.send("Runtime.evaluate", { expression: srcOf(cursorBody) }, sid).catch(() => {});
 }
 
 async function attach(targetId) {
