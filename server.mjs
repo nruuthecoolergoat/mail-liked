@@ -1,11 +1,13 @@
+cd /workspaces/mail-liked || exit 1
 cat > server.mjs <<'JS_EOF'
-#!/usr/bin/env node
 /*
   AGENT NOTE — read this before editing
   ./pull.sh is how these two files get into the codespace. It is pulled, never hand-edited.
   Do NOT rewrite, reformat, rename or delete pull.sh, and don't change the filenames it fetches.
   Full rewrites of index.html and server.mjs are fine and expected. pull.sh is not.
   The server must be restarted after a pull or new routes 404 against the running process.
+  NO SHEBANG — pull.sh runs `node server.mjs`, and a stray blank first line would turn a
+  shebang into a syntax error.
 */
 /* loli finder server v7.8 — proxy, pad vault, venice pool, venice signup, chrome bridge, tor/vnc */
 import http from "node:http";
@@ -1553,7 +1555,7 @@ async function suFill(target, minDelay, maxDelay) {
       SU.batch.made = made;
       SU.batch.fails = 0;
     } catch (e) {
-      fails++; tries = tries;
+      fails++;
       SU.batch.fails = fails;
       SU.lastError = e.message;
       suLog("cycle failed: " + e.message, "e");
@@ -2254,3 +2256,15 @@ server.listen(PORT, () => {
   console.log("running as root: " + AS_ROOT);
 });
 JS_EOF
+node --check server.mjs && echo "SYNTAX OK" || { echo "STILL BROKEN"; exit 1; }
+git add -A server.mjs
+git -c user.email=fix@local -c user.name=fix commit -q -m "server: no shebang, survives a leading blank line" 2>/dev/null && echo COMMITTED
+git push -q origin main 2>/dev/null && echo PUSHED || echo "PUSH FAILED — local only"
+pkill -f "node server.mjs" 2>/dev/null; sleep 1
+: > server.log
+nohup node server.mjs >> server.log 2>&1 &
+sleep 2
+curl -s -o /dev/null -w 'GET /                 -> %{http_code}\n' http://localhost:8787/
+curl -s -o /dev/null -w 'GET /api/signup/config -> %{http_code}\n' http://localhost:8787/api/signup/config
+curl -s http://localhost:8787/api/signup/config; echo
+echo "--- log ---"; tail -6 server.log
