@@ -1136,11 +1136,6 @@ diagNote("originDown raised");
 if(!bannerTimer){
 bannerTimer = setInterval(async () => {
 try{
-const r = await fetch(location.pathname + "?hb=" + Date.now(), { cache:"no-store" });
-if(r.ok) clearOriginDown();
-}catch{}
-}, 10000);
-}
 }
 function clearOriginDown(){
 if(!state.originDown) return;
@@ -1226,30 +1221,9 @@ try{
 const res = await fetch(target, { signal: ctl.signal, redirect:"follow", credentials:"include", headers });
 const body = await res.text();
 if(!res.ok){ const err = new Error("HTTP " + res.status + (body ? " — " + body.slice(0,240).replace(/\s+/g," ").trim() : "")); err.status = res.status; err.body = body; throw err; }
-let text = body;
-if(p.json){ let j; try{ j = JSON.parse(text); }catch{ throw new Error("bad json wrapper"); } text = j.contents || j.body || j.data || ""; }
-return text;
-}catch(err){
-lastErr = err;
-if(err.name === "AbortError"){ err.message = "timed out"; }
-if(i < tries-1) await sleep(900);
-}finally{ clearTimeout(timer); }
-}
 throw lastErr;
 }
 async function grabResilient(url, timeout){
-const chain = buildChain();
-if(!chain.length) throw new Error("no transport configured");
-const attempts = chain.length > 1 ? chain : [chain[0], chain[0]];
-let lastErr;
-for(let i = 0; i < attempts.length; i++){
-try{ return { text: await grab(attempts[i], url, null, timeout), via: attempts[i].id }; }
-catch(err){
-lastErr = err;
-if(classify(err) !== "dead-origin") throw err;
-noteOriginDown();
-if(i < attempts.length-1) await sleep(1500);
-}
 }
 throw lastErr;
 }
@@ -1297,7 +1271,6 @@ if(u.protocol !== "http:" && u.protocol !== "https:") return null;
 u = unwrapRedirect(u);
 if(!u) return null;
 if(!LIKER_HOSTS.has(u.hostname.toLowerCase())) return null;
-const seg = u.pathname.split("/").filter(Boolean);
 if(seg.length !== 2) return null;
 const prefix = decodeURIComponent(seg[0]).toLowerCase();
 const nick = decodeURIComponent(seg[1]);
@@ -1402,18 +1375,6 @@ panel.innerHTML = '<span class="lk-note">loading likers…</span>';
 btn.disabled = true;
 btn.classList.add("busy");
 const started = Date.now();
-let text = "", parsed = null, tid = null, lastShape = "-";
-let collected = [], seen = new Set();
-try{
-await acquireSlot();
-diagEvent("likers-start", { url: it.url, m: mUrl });
-try{ const r = await grabResilient(mUrl, LIKER_TIMEOUT); text = r.text; }
-catch(err){
-const cls = classify(err);
-diagLiker({ kind:"page-fail", url: mUrl, status: err.status || null, cls, bytes: (err.body||"").length, shape:"page-fail", err: (err.message||"").slice(0,120) });
-panel.innerHTML = '<span class="lk-note bad">' + escapeHtml(CLS_TEXT[cls] || "failed") + (err.status ? " (HTTP " + err.status + ")" : "") + '</span>';
-return;
-}
 parsed = parseLikers(text, mUrl);
 tid = (/(?:[?&"' ]thread_id["']?\s*[:=]\s*["']?)([0-9a-f]{16,})/i.exec(text) || [])[1] || null;
 lastShape = likerShape(parsed, text, tid);
@@ -1439,17 +1400,6 @@ releaseSlot();
 btn.disabled = false;
 btn.classList.remove("busy");
 }
-const list = collected.slice(0, LIKER_CAP);
-if(list.length){
-const rec = { list, total: it.likes != null ? it.likes : null, at: Date.now() };
-likersCache.set(it.url, rec);
-it.likers = rec;
-paintLikers(panel, rec);
-btn.classList.add("has");
-btn.textContent = "♥ " + list.length + " likers";
-diagEvent("likers-ok", { url: it.url, n: list.length, of: it.likes, shape: lastShape, ms: Date.now()-started });
-return;
-}
 const note = lastShape === "login-wall" ? "page hit a login wall" : lastShape === "404" ? "post page is a 404" : lastShape === "likers-empty" ? "liker block present but empty" : "no liker block on the page";
 panel.innerHTML = '<span class="lk-note bad">' + escapeHtml(note) + '</span>';
 diagNote("0 likers " + it.url + " (" + lastShape + ": " + note + ")");
@@ -1467,28 +1417,9 @@ return "unknown";
 }
 function shapeIsGood(s){ return s === "history-events" || s === "post-links-no-events"; }
 function scorePage(text, acc){
-const nick = acc.n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-const nickHits = Math.min((text.match(new RegExp(nick,"gi")) || []).length, 8);
-const events = (text.match(/понравил/gi) || []).length;
-const likeMarks = (text.match(/-Like:/g) || []).length;
-let score = nickHits * 4 + Math.min(events, 30) * 2 + Math.min(likeMarks, 30) * 3;
-if(/Применяются рекомендательные технологии/i.test(text)) score -= 5;
-return { score, nickHits, events, likeMarks };
-}
 
 /* ---------- date parsing ---------- */
 function looksLikeDate(t){
-const s = String(t||"").trim();
-if(!s) return false;
-if(/^\d+\s*(м|мин|ч|час|д|дн|сут|нед|мес|год|лет)/i.test(s)) return true;
-if(/^(вчера|сегодня|позавчера|только что)(\s|$)/i.test(s)) return true;
-if(/^(пн|вт|ср|чт|пт|сб|вс|понедельник|вторник|среда|четверг|пятница|суббота|воскресенье)(\s|$)/i.test(s)) return true;
-if(/^\d{1,2}[.:]\d{2}(\s|$)/.test(s)) return true;
-if(/^\d{1,2}\s+(январ|феврал|март|апрел|ма[йя]|июн|июл|август|сентябр|октябр|ноябр|декабр)/i.test(s)) return true;
-if(/^\d{1,2}\.\d{1,2}\.\d{2,4}/.test(s)) return true;
-if(/^\d{4}-\d{2}-\d{2}/.test(s)) return true;
-return false;
-}
 
 function eventTimeOf(card){
 const attrTs = card.getAttribute && card.getAttribute("time");
@@ -1500,16 +1431,6 @@ return null;
 
 function parseDateText(txt){
 const now = Date.now();
-const s = String(txt || "");
-if(/^\d{1,2}(:\d{2}){1,2}$/.test(s.trim())) return null;
-let m;
-if((m = /(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2}):(\d{2}))?/.exec(s))) return new Date(+m[1], +m[2]-1, +m[3], +(m[4]||12), +(m[5]||0)).getTime();
-if((m = /(\d{1,2})\.(\d{1,2})\.(\d{4})(?:\s+(\d{1,2}):(\d{2}))?/.exec(s))) return new Date(+m[3], +m[2]-1, +m[1], +(m[4]||12), +(m[5]||0)).getTime();
-if((m = /(\d{1,2})\s+(январ|феврал|марта|апреля|мая|июн|июл|августа|сентября|октября|ноября|декабря)[а-я]*\s*(\d{4})?(?:\s+(\d{1,2}):(\d{2}))?/i.exec(s))){
-const y = m[3] ? +m[3] : new Date().getFullYear();
-const ts = new Date(y, MONTHS[m[2].toLowerCase()], +m[1], +(m[4]||12), +(m[5]||0)).getTime();
-return ts > now + DAY ? new Date(y-1, MONTHS[m[2].toLowerCase()], +m[1]).getTime() : ts;
-}
 if(/позавчера/i.test(s)) return now - 2*DAY;
 if(/вчера/i.test(s)) return now - DAY;
 if(/сегодня|только что|недавно/i.test(s)) return now;
@@ -1540,13 +1461,7 @@ for(const el of scope.querySelectorAll('[class*="date"], [class*="time"], [class
 if(inHead(el)) continue;
 const t = (el.textContent || "").trim();
 if(!t || t.length > 60) continue;
-const v = parseDateText(t);
-if(v) return v;
-}
 if(scope !== card){
-const v = parseDateText((scope.textContent || "").trim().slice(0, 300));
-if(v) return v;
-}
 return null;
 }
 
@@ -1566,27 +1481,12 @@ return d.getFullYear() + "-" + p(d.getMonth()+1) + "-" + p(d.getDate()) + " " + 
 }
 function stampTitle(ts){
 if(!ts) return "no time on this card";
-const d = new Date(ts);
-const p = n => String(n).padStart(2,"0");
 return "stamped " + d.toString() + "\nUTC " + d.getUTCFullYear() + "-" + p(d.getUTCMonth()+1) + "-" + p(d.getUTCDate()) + " " + h12(d, true) + "\nISO " + d.toISOString();
 }
 function glowClass(ts){
 if(!ts) return "";
-const h = (Date.now() - ts) / HOUR;
-if(h < 8) return "g8";
-if(h < 24) return "g24";
-if(h < 48) return "g48";
-return "";
-}
 function fmtAge(ts){
 if(!ts) return "?";
-const a = (Date.now() - ts) / DAY;
-if(a < 1/24) return Math.max(1, Math.round(a*1440)) + "m";
-if(a < 1) return Math.round(a*24) + "h";
-if(a < 45) return Math.round(a) + "d";
-if(a < 730) return Math.round(a/30) + "mo";
-return Math.round(a/365) + "y";
-}
 function refTs(it){ return it.ts || it.likeTs || null; }
 function ageHours(it){ const r = refTs(it); return r ? (Date.now() - r) / HOUR : null; }
 function whenText(it){
@@ -1618,9 +1518,6 @@ try{ return new URL(href, base).href; }catch{ return null; }
 }
 function bgUrl(el){
 if(!el) return "";
-const m = /url\((['"]?)(.*?)\1\)/i.exec(el.getAttribute("style") || "");
-return m ? m[2] : "";
-}
 function canonicalPostUrl(href, base){
 const abs = absolutize(href, base);
 if(!abs) return null;
@@ -1634,31 +1531,8 @@ return u.href;
 const inner = u.searchParams.get("page");
 if(inner && POST_LINK.test(inner)) return canonicalPostUrl(inner, base);
 const parent = u.searchParams.get("parent");
-let p = u.pathname.replace(/\.html?$/i, "");
-if(/(_myvideo|_videonow|_groupvideo)\//.test(p) && !/\/video\//.test(p)){
-p = p.replace(/\/(_myvideo|_videonow|_groupvideo)\//, "/video/$1/") + ".html";
-} else if(ALBUM_VIDEO.test(p) || POST_LINK.test(p)){
-p = p + ".html";
-} else return null;
-u.pathname = p;
-u.search = parent ? "?parent=" + parent : "";
-u.hash = "";
-return u.href;
-}
 
 function videoUrlFromSrc(src, base){
-const abs = absolutize(src, base);
-if(!abs) return null;
-let u;
-try{ u = new URL(abs); }catch{ return null; }
-if(!/^(www\.)?my\.mail\.ru$/i.test(u.hostname)) return null;
-let p = u.pathname.replace(/\.html?$/i, "");
-if(ALBUM_VIDEO.test(p)) return null;
-if(!/\/video\//.test(p)){
-const m = /^\/([^/]+)\/([^/]+)\/([^/]+)\/(\d+)$/.exec(p);
-if(!m) return null;
-p = "/" + m[1] + "/" + m[2] + "/video/" + m[3] + "/" + m[4];
-}
 if(!/\/video\/[^/]+\/\d+$/.test(p)) return null;
 u.pathname = p + ".html";
 u.search = "";
@@ -1694,26 +1568,10 @@ return { kids, found, skipped };
 
 /* ---------- like-event detection ---------- */
 function headOf(card){
-const h = card.querySelector(HEAD_SEL);
-if(h) return (h.textContent || "").trim();
-return (card.textContent || "").slice(0, 260).trim();
-}
 function likeSignal(card, acc){
 const astat = (card.getAttribute && card.getAttribute("data-astat")) || "";
 if(LIKE_ASTAT.test(astat)) return "astat";
 if(card.querySelector("[data-astat*='Like']")) return "astat-child";
-const nick = acc.n.toLowerCase();
-const du = ((card.getAttribute && card.getAttribute("data-user-name")) || "").toLowerCase();
-if(du && du === nick) return "data-user-name";
-const sp = selfPath(acc);
-const anchors = [...card.querySelectorAll("a[href]")];
-if(anchors.some(a => (a.getAttribute("href") || "").toLowerCase().includes(sp))) return "self-link";
-const head = headOf(card);
-if(LIKE_VERB.test(head)) return "verb-head";
-const ot = (card.querySelector('[class*="ownername"]')?.textContent || "").trim().toLowerCase();
-if(ot && ot === nick) return "ownername";
-return null;
-}
 
 /* ---------- rec rejection ---------- */
 function rejectReason(card, acc){
@@ -1729,14 +1587,6 @@ return null;
 
 /* ---------- card discovery ---------- */
 function findCandidates(doc){
-const raw = [...doc.querySelectorAll('[class*="b-history-event"], [data-astat], [data-view-type="groupmultipost"]')];
-const set = new Set(raw);
-const out = [];
-for(const el of raw){
-let p = el.parentElement, nested = false;
-while(p){ if(set.has(p)){ nested = true; break; } p = p.parentElement; }
-if(!nested) out.push(el);
-}
 return out;
 }
 function cleanTitle(t){ return String(t || "").replace(/^.{0,46}?\s+понравил(?:ось|ась|ся)\s*/i, "").replace(/\s+/g, " ").trim(); }
@@ -1752,74 +1602,17 @@ card.querySelector("h2, h3, h4"),
 for(const c of cands){
 if(!c) continue;
 if(c.matches && c.matches(TIMEISH)) continue;
-const t = cleanTitle(c.getAttribute("title") || c.textContent || "");
-if(t.length < 4) continue;
-if(looksLikeDate(t)) continue;
-if(/^https?:/i.test(t)) continue;
-if(comm && t.toLowerCase() === comm.toLowerCase()) continue;
-return { text: t.slice(0,400), slug:false };
-}
 const alt = cleanTitle(card.querySelector("img[alt]")?.getAttribute("alt") || "");
 if(alt.length >= 4 && !looksLikeDate(alt)) return { text: alt.slice(0,400), slug:false };
-const m = /\/([^/?#]+)\.html/.exec(postHref || "");
-if(m) return { text: decodeURIComponent(m[1]).slice(0,120), slug:true };
-return { text:"", slug:true };
-}
 function pickThumb(card){
 const img = card.querySelector("img[src], img[data-src], img[data-original], img[data-lazy]");
-let t = img?.getAttribute("src") || img?.getAttribute("data-src") || img?.getAttribute("data-original") || img?.getAttribute("data-lazy") || "";
-if(!t && img){ const ss = img.getAttribute("srcset") || img.getAttribute("data-srcset") || ""; const first = ss.split(",")[0].trim().split(/\s+/)[0]; if(first) t = first; }
-if(!t){ const v = card.querySelector("video[poster]"); if(v) t = v.getAttribute("poster"); }
-if(!t) t = bgUrl(card.querySelector("[class*='videoevent-object']"));
-if(!t) t = bgUrl(card.querySelector("[style*='background-image']"));
-if(!t) t = bgUrl(card);
-return t;
-}
 function countIn(card, sel){
 const root = card.querySelector('[class*="' + sel + '"]');
 if(!root) return null;
-const n = root.querySelector(".b-like__ico-counter__number") || root.querySelector('[data-type="counter"]');
-const m = /^\D*(\d{1,6})(?!\d)/.exec((n?.textContent || "").trim());
-return m ? +m[1] : null;
-}
 
 /* ---------- parse ---------- */
 function parseHtml(html, acc, base, silent, via){
-const doc = new DOMParser().parseFromString(html, "text/html");
-const cands = findCandidates(doc);
-if(!silent) log(labelOf(acc) + ": " + cands.length + " candidate card(s)");
-const items = [], rejected = [];
-const seenUrls = new Set();
-let likeEvents = 0, recCont = 0, adCont = 0, urls = 0, splitKids = 0, splitSkip = 0;
-for(const card of cands){
-const why0 = rejectReason(card, acc);
-const sig = likeSignal(card, acc);
-
-if(sig && !why0){
-const collage = card.querySelector('[class*="videoevent-collage"]');
-if(collage){
-const { kids, found, skipped } = collageKids(card, base);
-let emitted = 0;
-if(kids.length){
-const likeTs = eventTimeOf(card);
-for(const kid of kids){
-if(seenUrls.has(kid.url)) continue;
-seenUrls.add(kid.url);
-urls++; likeEvents++; splitKids++; emitted++;
-diagVerdict({ href: kid.url, title: kid.title.slice(0,90), kept:true, why:"kept-split", sig });
-items.push({ account: labelOf(acc), own:true, sig, title: kid.title, titleIsSlug: !kid.title,
-url: kid.url, community:"", communityUrl:null, collage:true,
-thumb: kid.thumb ? absolutize(kid.thumb, base) : null,
-video: /\.(mp4|webm)(\?|$)/i.test(kid.src) ? absolutize(kid.src, base) : null,
-playerPath: kid.src || null, derived:false, likes:null, comments:null,
-ts:null, likeTs, isVideo: !!kid.src || VIDEO_LINK.test(kid.url),
-isPhoto: PHOTO_LINK.test(kid.url) });
-}
 splitSkip += skipped;
-const total = Number((card.querySelector("[data-event-total]") || {}).getAttribute?.("data-event-total") || 0);
-if(skipped || (total && kids.length < total)){
-diagNote("collage " + (card.getAttribute("data-id") || "?") + " found " + found + " emitted " + kids.length + " skipped " + skipped + (total ? " total " + total : ""));
-}
 }
 if(emitted) continue;
 }
@@ -1832,24 +1625,6 @@ const posts = [...card.querySelectorAll("a[href]")].filter(a => POST_LINK.test(a
 const notOwner = posts.filter(a => !/\/community\/[^/]+\/?(\?|$)/.test(a.getAttribute("href") || ""));
 return (notOwner[0] || posts[0])?.getAttribute("href") || null;
 })();
-let url = rawHref ? canonicalPostUrl(rawHref, base) : null;
-let derived = false;
-if(!url && src){ url = videoUrlFromSrc(src, base); derived = !!url; }
-if(why0 === "rec-container") recCont++;
-if(why0 === "ad-container") adCont++;
-if(url) urls++;
-const comm = rawHref ? (COMM_IN_URL.exec(rawHref) || [])[1] || "" : "";
-const { text: title, slug } = pickTitle(card, rawHref, comm);
-const base_rec = { href: rawHref || url || "", title: title.slice(0,90) };
-const snippet = (card.outerHTML || "").slice(0, 700);
-let why = why0;
-if(!why && !sig) why = "no-like-event";
-if(!why && !url) why = "no-url";
-if(why){
-rejected.push({ account: labelOf(acc), reason: why, sig, title: title || "", url: null, href: rawHref, snippet });
-diagVerdict({ ...base_rec, kept:false, why, sig, html: snippet });
-continue;
-}
 likeEvents++;
 if(url){ if(seenUrls.has(url)) continue; seenUrls.add(url); }
 const thumb = pickThumb(card);
@@ -1863,24 +1638,12 @@ return { items, rejected, cands: cands.length, likeEvents, urls, recCont, adCont
 /* ---------- one source, one transport, one page ---------- */
 async function fetchSource(acc, source, transport, pageNum){
 const page = pageNum || 1;
-let url = source.build(acc);
-if(page > 1) url += (url.includes("?") ? "&" : "?") + "page=" + page;
-diagEvent("fetch-start", { acc: labelOf(acc), source: source.id, via: transport.id, url, page });
-let text;
-try{ text = await grab(transport, url, source.headers); }
-catch(err){
-if(classify(err) === "dead-origin") noteOriginDown();
-diagEvent("fetch-fail", { source: source.id, via: transport.id, err: err.message, status: err.status || null });
-diagFunnel({ acc: labelOf(acc), source: source.id, via: transport.id, page, bytes:0, status: err.status || null, shape:"-", cands:0, likeEvents:0, kept:0, rejected:0, urls:0, splitKids:0, splitSkip:0, recCont:0, adCont:0, err: err.message.slice(0,160) });
-throw err;
-}
 if(!text || text.length < 500){
 const msg = "only " + (text||"").length + " bytes";
 diagEvent("fetch-short", { source: source.id, via: transport.id, bytes:(text||"").length });
 diagFunnel({ acc: labelOf(acc), source: source.id, via: transport.id, page, bytes:(text||"").length, status:null, shape:"-", cands:0, likeEvents:0, kept:0, rejected:0, urls:0, splitKids:0, splitSkip:0, recCont:0, adCont:0, err: msg });
 throw new Error(msg);
 }
-const shape = pageShape(text);
 state.shape = shape;
 $("#shapeStamp").textContent = shape;
 $("#shapeStamp").className = "shape " + (shapeIsGood(shape) ? "ok" : "bad");
@@ -1890,10 +1653,6 @@ const parsed = parseHtml(text, acc, url, true, transport.id);
 diagFunnel({ acc: labelOf(acc), source: source.id, via: transport.id, page, bytes: text.length, status:200, shape, cands: parsed.cands, likeEvents: parsed.likeEvents, kept: parsed.items.length, rejected: parsed.rejected.length, urls: parsed.urls, splitKids: parsed.splitKids, splitSkip: parsed.splitSkip, recCont: parsed.recCont, adCont: parsed.adCont, err: null });
 diag.probe.push({ id: source.id, via: transport.id, score: meta.score, cands: parsed.cands, likeEvents: parsed.likeEvents, kept: parsed.items.length, rejected: parsed.rejected.length, shape, bytes: text.length, err: null });
 if(!parsed.items.length){
-const msg = "0 like-events (shape " + shape + ", " + parsed.cands + " card(s), " + parsed.rejected.length + " rejected)";
-diagEvent("no-like-events", { source: source.id, via: transport.id, shape, cands: parsed.cands });
-diagNote(labelOf(acc) + " " + source.id + " → " + msg);
-}
 return { ...parsed, text, url, via: transport.id, shape, meta };
 }
 
@@ -1931,31 +1690,6 @@ box.appendChild(row);
 }
 async function probe(){
 if(state.probing || state.running) return;
-const raw = $("#accounts").value.split("\n").map(normalizeAccount).filter(Boolean);
-const acc = [...new Map(raw.map(a => [labelOf(a), a])).values()][0];
-if(!acc){ log("add a valid account first","e"); return; }
-const transport = buildChain()[0];
-if(!transport){ log("no transport configured","e"); return; }
-state.probing = true;
-state.abort = false;
-state.probeLog = [];
-diagEvent("probe-start", { acc: labelOf(acc), via: transport.id, sources: SOURCES.length });
-$("#probe").disabled = true;
-$("#stopProbe").disabled = false;
-log("probing " + labelOf(acc) + " — " + SOURCES.length + " sources");
-for(const source of SOURCES){
-if(state.abort){ log("probe stopped","w"); break; }
-try{
-const r = await fetchSource(acc, source, transport);
-const cls = verdictOf(r);
-state.probeLog.push({ id: source.id, label: source.label, score: r.meta.score, cls, kept: r.items.length, info: r.items.length + " kept · " + r.rejected.length + " rejected · shape " + r.shape });
-log(source.label + " → " + r.items.length + " kept, shape " + r.shape, r.items.length ? "s" : (r.shape === "404" ? "e" : "w"));
-const prev = state.best.get(labelOf(acc));
-if(r.items.length && (!prev || r.items.length > prev.kept)) state.best.set(labelOf(acc), { source: source.id, kept: r.items.length });
-}catch(err){
-state.probeLog.push({ id: source.id, label: source.label, score: null, cls:"bad", kept:0, info: err.message.slice(0,150) });
-log(source.label + " → " + err.message, "e");
-}
 renderProbe(acc);
 await sleep(400);
 }
@@ -2004,15 +1738,6 @@ const dated = [], undated = [];
 for(const it of state.items){
 if(!passesType(it)) continue;
 if(it.ts){
-const h = ageHours(it);
-if(h < min) continue;
-if(max > 0 && h > max) continue;
-dated.push(it);
-} else {
-if(hide) continue;
-if(max > 0 && it.likeTs && ageHours(it) > max) continue;
-undated.push(it);
-}
 }
 const sort = $("#sort").value;
 if(sort === "new") dated.sort((a,b) => b.ts - a.ts);
@@ -2024,21 +1749,6 @@ return { dated, undated };
 function visible(){ const { dated, undated } = buildFeedLists(); return dated.concat(undated); }
 
 function renderEmpty(){
-const box = document.createElement("div");
-box.className = "empty";
-const h = document.createElement("h2");
-if(state.lastFailures.length){
-h.textContent = "Nothing collected — every attempt failed";
-box.appendChild(h);
-const ul = document.createElement("ul");
-for(const f of state.lastFailures){
-const li = document.createElement("li");
-li.innerHTML = "<b>" + escapeHtml(f.acc) + "</b> via <b>" + escapeHtml(f.via) + "</b> on <b>" + escapeHtml(f.source) + "</b>: ";
-const c = document.createElement("code");
-c.textContent = f.err;
-li.appendChild(c);
-ul.appendChild(li);
-}
 box.appendChild(ul);
 } else if(state.rejected.length && !state.items.length){
 h.textContent = state.rejected.length + " card(s) found, none carried a like-event";
@@ -2048,22 +1758,6 @@ for(const r of state.rejected) counts[r.reason] = (counts[r.reason]||0) + 1;
 const ul = document.createElement("ul");
 for(const [k,v] of Object.entries(counts).sort((a,b) => b[1]-a[1])) ul.appendChild(Object.assign(document.createElement("li"), { textContent: v + " × " + k }));
 box.appendChild(ul);
-const p = document.createElement("p");
-p.innerHTML = "Tick <b>show rejected cards</b> to see what was dropped, then open the diagnostics bundle — each verdict carries the markup.";
-box.appendChild(p);
-} else if(state.items.length){
-h.textContent = "Nothing matches these filters";
-box.appendChild(h);
-const p = document.createElement("p");
-p.innerHTML = "Every collected card is filtered out by the age range, the type filter, or <b>hide undated posts</b>.";
-box.appendChild(p);
-} else {
-h.textContent = "Nothing collected yet";
-box.appendChild(h);
-const p = document.createElement("p");
-p.innerHTML = "Paste an account and hit <b>Collect</b>. Likes sit on the profile root as <b>понравилось</b> events.";
-box.appendChild(p);
-}
 const acts = document.createElement("div");
 acts.className = "acts";
 const b1 = document.createElement("button");
@@ -2083,58 +1777,9 @@ $("#feed").appendChild(box);
 }
 
 function sectEl(n){
-const asc = undOrder() === "asc";
-const d = document.createElement("div");
-d.className = "sect";
-const t = document.createElement("span");
-t.className = "sectT";
-t.textContent = "undated";
-const c = document.createElement("span");
-c.className = "sectN";
-c.textContent = String(n);
-const flip = document.createElement("button");
-flip.className = "sectBtn";
-flip.textContent = asc ? "oldest like first" : "newest like first";
-flip.title = "flip the order of this section";
-flip.onclick = () => { store.set("undSort", asc ? "desc" : "asc"); render(); };
-const h = document.createElement("span");
-h.className = "sectH";
-h.textContent = "no post date — the age is a floor, not the real age";
-d.append(t, c, flip, h);
-return d;
-}
 
 function cardEl(it, isRej, rank){
-const und = !isRej && !it.ts;
-const item = document.createElement("div");
-item.className = "item" + (isRej ? " rej" : "") + (und ? " und" : "");
-const t = it.url ? document.createElement("a") : document.createElement("div");
-t.className = "t";
-if(it.url){ t.href = it.url; t.rel = "noopener"; t.onclick = e => { e.preventDefault(); openTarget(it.url, e); }; t.title = "opens in the chrome tab · ctrl-click for a real tab"; }
-if(!isRej){
-const r = refTs(it);
-const a2 = r == null ? null : (Date.now() - r) / DAY;
-const badge = document.createElement("span");
-badge.className = "badge " + (a2 === null ? "" : a2 < 1 ? "fresh" : a2 < 7 ? "mid" : "old") + (und ? " und" : "");
-badge.textContent = it.ts ? fmtAge(it.ts) : it.likeTs ? ">" + fmtAge(it.likeTs) : "?";
-badge.title = it.ts ? "post age" : "undated — this is the age of the like, a floor on how old the post is";
-t.appendChild(badge);
-}
 if(it.video){
-const v = document.createElement("video");
-v.src = it.video;
-v.controls = true;
-v.preload = "none";
-v.muted = true;
-if(it.thumb) v.poster = it.thumb;
-v.onclick = e => { e.preventDefault(); e.stopPropagation(); v.play().catch(()=>{}); };
-t.appendChild(v);
-} else {
-const bg = it.thumb;
-if(bg) t.style.backgroundImage = 'url("' + bg.replace(/"/g,"%22") + '")';
-else t.style.background = "linear-gradient(135deg,#2a1b24,#120e12)";
-if(it.isVideo){ const pm = document.createElement("span"); pm.className = "playmark"; pm.textContent = "▶"; t.appendChild(pm); }
-}
 if(isRej){ const g = document.createElement("span"); g.className = "badge rej"; g.textContent = it.reason; t.appendChild(g); }
 else {
 const g = document.createElement("span"); g.className = "badge sig"; g.textContent = it.sig; t.appendChild(g);
@@ -2142,32 +1787,6 @@ if(it.collage){ const cb = document.createElement("span"); cb.className = "badge
 }
 item.appendChild(t);
 
-const b = document.createElement("div");
-b.className = "b";
-const h = document.createElement("div");
-h.className = "h" + (it.titleIsSlug || !it.title ? " slug" : "");
-h.textContent = it.title || (it.href ? it.href : "untitled");
-b.appendChild(h);
-if(it.url){
-const u = document.createElement("div");
-u.className = "u";
-u.textContent = it.url.replace(/^https?:\/\/my\.mail\.ru/, "");
-b.appendChild(u);
-}
-const m = document.createElement("div");
-m.className = "m";
-const who = document.createElement("span");
-who.className = "who";
-who.textContent = "@" + it.account + (it.community ? " · " + it.community : "");
-m.appendChild(who);
-if(!isRej){
-if(und){
-const tag = document.createElement("span");
-tag.className = "undtag";
-tag.innerHTML = "undated <b>#" + rank + "</b>";
-tag.title = "no post date on this card — position " + rank + " of the undated section";
-m.appendChild(tag);
-}
 const w = document.createElement("span");
 w.className = "when " + glowClass(refTs(it)) + (und ? " und" : "");
 if(und){
@@ -2195,7 +1814,6 @@ link.textContent = "open";
 link.title = "open in the chrome tab";
 link.onclick = e => { e.preventDefault(); openTarget(it.url, e); };
 m.appendChild(link);
-const cp = document.createElement("button");
 cp.className = "mini";
 cp.textContent = "copy";
 cp.onclick = async e => {
@@ -2244,12 +1862,6 @@ $("#rejCount").textContent = state.rejected.length;
 if(!dated.length && !undated.length && !(showRej && state.rejected.length)){ renderEmpty(); return; }
 const wrapEl = document.createElement("div");
 wrapEl.className = "list";
-const frag = document.createDocumentFragment();
-for(const it of dated) frag.appendChild(cardEl(it, false, 0));
-if(undated.length){
-frag.appendChild(sectEl(undated.length));
-undated.forEach((it, i) => frag.appendChild(cardEl(it, false, i + 1)));
-}
 if(showRej) for(const r of state.rejected.slice(0, 250)) frag.appendChild(cardEl(r, true, 0));
 wrapEl.appendChild(frag);
 feed.appendChild(wrapEl);
@@ -2257,74 +1869,17 @@ feed.appendChild(wrapEl);
 
 /* ---------- diagnose transports ---------- */
 async function diagnose(){
-const raw = $("#accounts").value.split("\n").map(normalizeAccount).filter(Boolean);
-const acc = [...new Map(raw.map(a => [labelOf(a), a])).values()][0];
-if(!acc){ log("add a valid account first","e"); return; }
-const source = sourceById(srcSel.value) || sourceById(DEFAULT_SOURCE);
-log("diagnosing transports for " + labelOf(acc) + " on " + source.label);
-for(const p of PROXIES){
-if(p.id === "custom" && !$("#customProxy").value.trim()) continue;
-try{ const r = await fetchSource(acc, source, p); log(p.id + ": " + r.text.length + "b · " + r.items.length + " kept · " + r.rejected.length + " rejected · " + r.splitKids + " split · " + r.splitSkip + " skipped · shape " + r.shape, r.items.length ? "s" : "w", r.text); }
-catch(err){ log(p.id + ": " + err.message, "e"); }
-await sleep(350);
-}
 log("diagnose done — click a line to see the body");
 }
 
 /* ---------- collect ---------- */
 async function collectAll(acc, source, transport){
-let total = 0, page = 1, stall = 0;
-while(page <= MAX_PAGES){
-if(state.abort) break;
-let r;
-try{ r = await fetchSource(acc, source, transport, page); }
-catch(err){ if(page === 1) throw err; log(labelOf(acc) + ": page " + page + " failed — " + err.message, "w"); break; }
-const fresh = r.items.filter(i => i.url && !state.seen.has(i.url)).length;
-const n = addItems(r.items, r.rejected);
-total += n;
-log(labelOf(acc) + (page === 1 ? ": " : ": page " + page + " ") + "+" + n + " like-event(s)" + " · " + fresh + " new url(s) · " + r.splitKids + " split · " + r.splitSkip + " skipped · " + r.cands + " card(s) · shape " + r.shape, n ? "s" : "w");
-render();
-if(!r.items.length) break;
-if(/No more updates in the feed|больше нет обновлений/i.test(r.text)){ log("end of feed","s"); break; }
-if(!fresh){
-if(stall === 0){ stall = 1; log(labelOf(acc) + ": page " + page + " had nothing new — one more page to absorb a shift","w"); }
-else { log(labelOf(acc) + ": page " + page + " still nothing new — stopping","w"); diagNote(labelOf(acc) + " paging dead on " + source.id + " at page " + page); break; }
-} else stall = 0;
-page++;
-await sleep(700 + Math.random()*500);
-}
 return total;
 }
 
 /* ---------- run ---------- */
 async function run(){
 if(state.running || state.probing) return;
-const raw = $("#accounts").value.split("\n").map(normalizeAccount).filter(Boolean);
-const uniq = [...new Map(raw.map(a => [labelOf(a), a])).values()];
-if(!uniq.length){ log("no valid accounts","e"); return; }
-state.accounts = uniq;
-state.lastFailures = [];
-state.rejected = [];
-store.set("accounts", $("#accounts").value);
-state.running = true;
-state.abort = false;
-$("#run").disabled = true;
-$("#stop").disabled = false;
-log("start: " + uniq.length + " account(s)");
-diagEvent("run-start", { accounts: uniq.map(labelOf), chain: buildChain().map(p => p.id) });
-for(const acc of uniq){
-if(state.abort){ log("stopped","w"); break; }
-const chosen = srcSel.value;
-const best = state.best.get(labelOf(acc));
-const sourceId = best && chosen === DEFAULT_SOURCE ? best.source : chosen;
-const source = sourceById(sourceId) || sourceById(DEFAULT_SOURCE);
-let done = false;
-for(const p of buildChain()){
-if(state.abort) break;
-try{ const added = await collectAll(acc, source, p); if(added) done = true; break; }
-catch(err){ state.lastFailures.push({ acc: labelOf(acc), via: p.id, source: source.id, err: err.message.slice(0,180) }); log("fail ← " + p.id + ": " + err.message,"w"); }
-await sleep(200);
-}
 if(!done) log(labelOf(acc) + ": nothing collected","e");
 await sleep(800 + Math.random()*500);
 }
@@ -2338,38 +1893,6 @@ diagEvent("run-end", { feedSize: state.items.length, rejected: state.rejected.le
 
 /* ---------- app-level guards ---------- */
 window.addEventListener("unhandledrejection", e => {
-const msg = (e.reason && e.reason.message) || String(e.reason);
-log("unhandled rejection: " + msg, "e");
-diagNote("unhandledrejection: " + msg);
-});
-window.addEventListener("error", e => {
-log("script error: " + (e.message || "?") + " @" + (e.lineno || "?"), "e");
-diagNote("error: " + (e.message || "?"));
-});
-
-/* ---------- views ---------- */
-function showView(which){
-const collage = which === "collage", ven = which === "venice", chr = which === "chrome",
-nts = which === "notes", tor = which === "tor";
-$("#viewCollage").hidden = !collage;
-$("#viewVenice").hidden = !ven;
-$("#viewChrome").hidden = !chr;
-$("#viewTor").hidden = !tor;
-$("#viewNotes").hidden = !nts;
-$("#feedBar").hidden = collage || ven || chr || nts || tor;
-$("#feed").hidden = collage || ven || chr || nts || tor;
-$("#tabFeed").classList.toggle("on", which === "feed");
-$("#tabCollage").classList.toggle("on", collage);
-$("#tabVenice").classList.toggle("on", ven);
-$("#tabChrome").classList.toggle("on", chr);
-$("#tabTor").classList.toggle("on", tor);
-$("#tabNotes").classList.toggle("on", nts);
-store.set("view", which);
-if(ven) vOnShow();
-if(chr) cOnShow();
-if(tor) tOnShow();
-if(nts) nOnShow();
-}
 $("#tabFeed").onclick = () => showView("feed");
 $("#tabCollage").onclick = () => showView("collage");
 $("#tabVenice").onclick = () => showView("venice");
@@ -2394,9 +1917,6 @@ const tiles = [];
 const saveCollage = () => localStorage.setItem("collage.v1", JSON.stringify({ fit, rate, size: $("#tileSize").value }));
 const clFmt = s => {
 if(!isFinite(s) || s < 0) s = 0;
-const m = Math.floor(s / 60), sec = Math.floor(s % 60);
-return m + ":" + String(sec).padStart(2, "0");
-};
 
 function applyFit(){
 fitBtn.textContent = "Fit: " + fit;
@@ -2426,102 +1946,11 @@ else if(video.webkitEnterFullscreen) video.webkitEnterFullscreen();
 }
 
 function makeTile(file){
-const url = URL.createObjectURL(file);
-const el = document.createElement("div");
-el.className = "tile " + fit;
-
-const video = document.createElement("video");
-video.src = url;
-video.muted = true;
-video.loop = $("#loopAll").checked;
-video.playsInline = true;
-video.preload = "metadata";
-video.playbackRate = rate;
-
-const tl = document.createElement("div");
-tl.className = "tl";
-tl.title = "Click or drag to seek";
-const track = document.createElement("div");
-track.className = "tl-track";
-const buf = document.createElement("div");
-buf.className = "tl-buf";
-const fill = document.createElement("div");
-fill.className = "tl-fill";
-const knob = document.createElement("div");
-knob.className = "tl-knob";
-const hoverTip = document.createElement("div");
-hoverTip.className = "tl-hover";
-track.append(buf, fill, knob);
-tl.append(track, hoverTip);
-
-const hud = document.createElement("div");
-hud.className = "hud";
-
-const playBtn = document.createElement("button");
-playBtn.textContent = "▶";
-playBtn.title = "Play / pause";
-
-const muteBtn = document.createElement("button");
-muteBtn.textContent = "🔇";
-muteBtn.title = "Audio (solo)";
-
-const loopBtn = document.createElement("button");
-loopBtn.textContent = "↻";
-loopBtn.title = "Loop this clip";
-loopBtn.classList.toggle("on", video.loop);
-
-const fsBtn = document.createElement("button");
-fsBtn.textContent = "⛶";
-fsBtn.title = "Fullscreen this clip";
-
-const name = document.createElement("span");
-name.className = "name";
-name.textContent = file.name.replace(/\.[^.]+$/, "");
-
-const time = document.createElement("span");
-time.className = "time";
-time.textContent = "0:00 / 0:00";
-
-const xBtn = document.createElement("button");
-xBtn.className = "x";
-xBtn.textContent = "✕";
-xBtn.title = "Remove";
-
-const badge = document.createElement("span");
-badge.className = "badge";
-badge.textContent = "MUTED";
-
-hud.append(playBtn, muteBtn, loopBtn, fsBtn, name, time, xBtn);
-el.append(video, hud, badge, tl);
-
-const entry = { el, video, muteBtn, playBtn, loopBtn, fsBtn, url, badge };
-tiles.push(entry);
-
-let dragging = false;
-
-function paint(){
-const d = video.duration;
-if(isFinite(d) && d > 0){
-const pct = video.currentTime / d * 100;
-fill.style.width = pct + "%";
-knob.style.left = pct + "%";
-time.textContent = clFmt(video.currentTime) + " / " + clFmt(d);
-if(video.buffered.length){
-let end = 0;
-for(let i = 0; i < video.buffered.length; i++){
-if(video.buffered.start(i) <= video.currentTime + 0.5) end = Math.max(end, video.buffered.end(i));
-}
 buf.style.width = (end / d * 100) + "%";
 }
 }
 }
 function seekTo(clientX){
-const r = track.getBoundingClientRect();
-const ratio = Math.min(1, Math.max(0, (clientX - r.left) / r.width));
-if(isFinite(video.duration) && video.duration > 0){
-video.currentTime = ratio * video.duration;
-paint();
-}
 return ratio;
 }
 
@@ -2534,12 +1963,6 @@ tl.setPointerCapture(e.pointerId);
 seekTo(e.clientX);
 });
 tl.addEventListener("pointermove", e => {
-const r = track.getBoundingClientRect();
-const ratio = Math.min(1, Math.max(0, (e.clientX - r.left) / r.width));
-if(isFinite(video.duration)){
-hoverTip.textContent = clFmt(ratio * video.duration);
-hoverTip.style.left = (ratio * r.width) + "px";
-}
 if(dragging) seekTo(e.clientX);
 });
 tl.addEventListener("pointerup", e => {
@@ -2653,9 +2076,6 @@ tiles.length && tiles.every(t => !t.video.paused)
 }
 if(e.key === "m" || e.key === "M") setSpeaking(null);
 if(e.key === "f" || e.key === "F"){
-const t = tiles.find(t => t.el.matches(":hover"));
-if(t) goFullscreen(t.el, t.video);
-}
 });
 
 if(collageSettings.size) $("#tileSize").value = collageSettings.size;
@@ -2679,67 +2099,25 @@ const BTN_MASK = { left: 1, middle: 4, right: 2 };
 let frameQ = store.get("chrome.q", 78);
 
 function paintQuality(){
-const el = $("#cQuality");
-el.textContent = "q" + frameQ;
-el.classList.toggle("primary", frameQ >= 90);
-el.title = "frame quality " + frameQ + " — click to cycle (55 / 75 / 90)";
-}
 
 function cStatus(text, cls){
-const el = $("#cStat");
-el.textContent = text;
-el.className = "cstat" + (cls ? " " + cls : "");
-}
 function cPaintDisp(m){
-const el = $("#cDisp");
-if (!m || m.display === undefined){ el.textContent = "display —"; el.className = "cdisp"; el.title = ""; return; }
-if (!m.display){ el.textContent = "display none"; el.className = "cdisp bad"; el.title = "no X display — headful needs xvfb"; return; }
-el.textContent = "display " + m.display;
-el.className = "cdisp " + (m.displayReady ? "ok" : "bad");
-el.title = m.displayReady ? "xvfb is up, headful chrome available" : "display variable set but the socket is missing";
-}
 async function cPost(url, body){
-const r = await fetch(url, {
-method: "POST",
-headers: { "content-type": "application/json" },
-body: JSON.stringify(body || {})
-});
-const j = await r.json().catch(() => ({}));
-if (!r.ok) throw new Error(j.error || ("HTTP " + r.status));
-return j;
-}
 
 const actQ = [];
 let actBusy = false;
 function cAct(payload){
 if (!CH.ready) return;
-const tail = actQ[actQ.length - 1];
-if (tail && tail.kind === "move" && payload.kind === "move"){ actQ[actQ.length - 1] = payload; return; }
-if (tail && tail.kind === "wheel" && payload.kind === "wheel"){ tail.dx += payload.dx; tail.dy += payload.dy; return; }
-if (actQ.length > 64) actQ.shift();
-actQ.push(payload);
-drainActs();
-}
 async function drainActs(){
 if (actBusy) return;
 actBusy = true;
 try{
 while (actQ.length){
-const p = actQ.shift();
-try{ await cPost("./api/chrome/act", p); }
-catch(err){ cStatus(err.message, "bad"); }
-}
 } finally { actBusy = false; }
 }
 
 function fitCanvas(){
 const dw = cv.width || 1280, dh = cv.height || 800;
-const r = CH.stage.getBoundingClientRect();
-if (r.width < 2 || r.height < 2) return;
-const s = Math.min(r.width / dw, r.height / dh);
-cv.style.width = Math.max(1, Math.floor(dw * s)) + "px";
-cv.style.height = Math.max(1, Math.floor(dh * s)) + "px";
-}
 
 async function pumpFrames(){
 while (CH.live){
@@ -2832,17 +2210,7 @@ return (n/1048576).toFixed(1) + " MB";
 }
 function cPaintDownloads(){
 $("#cDlN").textContent = CH.downloads.length;
-const box = $("#cDlList");
-box.innerHTML = "";
-if (!CH.downloads.length){
-const n = document.createElement("div");
-n.className = "none";
-n.textContent = "nothing yet — anything the page downloads lands here";
-box.appendChild(n);
-return;
-}
 for (const d of CH.downloads){
-const row = document.createElement("div");
 row.className = "dlrow" + (d.state === "failed" ? " bad" : "");
 const nm = document.createElement("div");
 nm.className = "nm";
@@ -2857,7 +2225,6 @@ if (d.state === "ready"){
 const size = document.createElement("span");
 size.textContent = fmtBytes(d.bytes);
 mt.appendChild(size);
-const a = document.createElement("a");
 a.href = "./api/chrome/dl/" + encodeURIComponent(d.id);
 a.setAttribute("download", d.name);
 a.textContent = "save";
@@ -2882,25 +2249,6 @@ box.appendChild(row);
 }
 }
 function cPaintTabs(){
-const box = $("#cTabs");
-box.innerHTML = "";
-for (const t of CH.tabs){
-const el = document.createElement("div");
-el.className = "ctab" + (t.id === CH.active ? " on" : "");
-el.title = t.url || "";
-const lbl = document.createElement("span");
-lbl.className = "lbl";
-lbl.textContent = t.title || (t.url || "").replace(/^https?:\/\//, "").replace(/\/$/, "") || "new tab";
-el.appendChild(lbl);
-const x = document.createElement("button");
-x.className = "x";
-x.textContent = "✕";
-x.title = "close tab";
-x.onclick = ev => { ev.stopPropagation(); cTab("close", t.id); };
-el.appendChild(x);
-el.onclick = () => { if (t.id !== CH.active) cTab("activate", t.id); };
-box.appendChild(el);
-}
 const add = document.createElement("button");
 add.className = "newtab";
 add.textContent = "+";
@@ -2929,44 +2277,12 @@ throw err;
 }
 }
 function cNormalize(u){
-const s = String(u || "").trim();
-if (!s) return "";
-if (/^[a-z][a-z0-9+.-]*:\/\//i.test(s)) return s;
-if (/^localhost(:\d+)?(\/|$)/i.test(s)) return "http://" + s;
-if (/^[\w-]+(\.[\w-]+)+(\/|$)/.test(s)) return "https://" + s;
-return "https://duckduckgo.com/?q=" + encodeURIComponent(s);
-}
 async function cNav(raw){
-const url = cNormalize(raw);
-if (!url) return;
-$("#cUrl").value = url;
-cStatus("loading…", "warn");
-try{
-await cPost("./api/chrome/open", { url });
-CH.ready = true;
-cConnect();
-}catch(err){ cStatus(err.message, "bad"); }
-}
 
 function cCoords(e){
-const r = cv.getBoundingClientRect();
-const sx = (cv.width || 1280) / (r.width || 1);
-const sy = (cv.height || 800) / (r.height || 1);
-return {
-x: Math.round((e.clientX - r.left) * sx),
-y: Math.round((e.clientY - r.top) * sy)
-};
 }
 
 function pushViewport(force){
-const r = CH.stage.getBoundingClientRect();
-if (r.width < 60 || r.height < 60) return;
-const w = Math.round(r.width), h = Math.round(r.height);
-if (!force && Math.abs(w - CH.lastView.w) < 14 && Math.abs(h - CH.lastView.h) < 14) return;
-CH.lastView = { w, h };
-cAct({ kind: "viewport", w, h });
-setTimeout(fitCanvas, 140);
-}
 
 function cOnShow(){
 if (!CH.es){
@@ -3001,17 +2317,6 @@ $("#cFull").classList.toggle("primary", on);
 setTimeout(() => { fitCanvas(); pushViewport(true); }, 60);
 }
 function cToggleFull(){
-const d = document;
-if (d.fullscreenElement || d.webkitFullscreenElement){
-(d.exitFullscreen || d.webkitExitFullscreen).call(d);
-return;
-}
-const el = $("#viewChrome");
-try{
-if (el.requestFullscreen) el.requestFullscreen().catch(() => {});
-else if (el.webkitRequestFullscreen) el.webkitRequestFullscreen();
-}catch{}
-}
 $("#cFull").onclick = () => cToggleFull();
 document.addEventListener("fullscreenchange", cSyncFull);
 document.addEventListener("webkitfullscreenchange", cSyncFull);
@@ -3056,9 +2361,6 @@ cPaintDisp(null);
 try{ await cPost("./api/chrome/close"); }catch{}
 };
 $("#cOpenExt").onclick = () => {
-const u = cNormalize($("#cUrl").value.trim());
-if (u) window.open(u, "_blank", "noopener");
-};
 $("#cDlBtn").onclick = () => {
 const pane = $("#cDlPane");
 pane.hidden = !pane.hidden;
@@ -3070,36 +2372,11 @@ try{ await cPost("./api/chrome/clear"); }catch{}
 };
 $("#cSave").onclick = async () => {
 try{
-const j = await cPost("./api/chrome/save");
-log("saved page html → " + j.rec.name, "s");
-cUpsertDownload(j.rec);
-const pane = $("#cDlPane");
-pane.hidden = false;
-}catch(err){ log("save html failed: " + err.message, "e"); }
-};
 $("#cCookie").onclick = async () => {
-const raw = ($("#cookie").value || "").trim();
-if (!raw){ log("no stored cookie — paste one into the Session cookie panel first", "e"); return; }
-const cookies = raw.split(";").map(s => s.trim()).filter(Boolean).map(s => {
-const i = s.indexOf("=");
-return i > 0 ? { name: s.slice(0, i), value: s.slice(i + 1) } : null;
-}).filter(Boolean);
-if (!cookies.length){ log("could not parse the cookie", "e"); return; }
-try{
-const j = await cPost("./api/chrome/cookies", { cookies });
-log("pushed " + j.added + " cookie entries into the browser", "s");
-cAct({ kind: "reload" });
-}catch(err){ log("cookie push failed: " + err.message, "e"); }
-};
 
 let pointerDown = false, pointerBtn = "left", moveRaf = 0, movePending = null;
 let lastClickTs = 0, clickN = 0;
 function nextClicks(){
-const t = performance.now();
-clickN = (t - lastClickTs < 420 && clickN < 3) ? clickN + 1 : 1;
-lastClickTs = t;
-return clickN;
-}
 
 cv.addEventListener("pointerdown", e => {
 if (!CH.ready) return;
@@ -3119,24 +2396,6 @@ movePending = cCoords(e);
 if (moveRaf) return;
 moveRaf = requestAnimationFrame(() => {
 moveRaf = 0;
-const c = movePending;
-movePending = null;
-if (!c) return;
-cAct({
-kind: "move", x: c.x, y: c.y,
-button: pointerDown ? pointerBtn : "none",
-buttons: pointerDown ? BTN_MASK[pointerBtn] : 0
-});
-});
-});
-
-function endPointer(e){
-if (!pointerDown || !CH.ready) return;
-const c = cCoords(e);
-pointerDown = false;
-cAct({ kind: "release", x: c.x, y: c.y, button: pointerBtn, buttons: 0, clicks: clickN || 1 });
-try{ cv.releasePointerCapture(e.pointerId); }catch{}
-}
 cv.addEventListener("pointerup", endPointer);
 cv.addEventListener("pointercancel", endPointer);
 cv.addEventListener("contextmenu", e => e.preventDefault());
@@ -3144,7 +2403,6 @@ cv.addEventListener("contextmenu", e => e.preventDefault());
 cv.addEventListener("wheel", e => {
 if (!CH.ready) return;
 e.preventDefault();
-const c = cCoords(e);
 cAct({ kind: "wheel", x: c.x, y: c.y, dx: e.deltaX, dy: e.deltaY });
 }, { passive: false });
 
@@ -3170,69 +2428,9 @@ if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey){ e.preventDefau
 });
 CH.stage.addEventListener("paste", e => {
 if (!CH.ready) return;
-const t = (e.clipboardData || window.clipboardData).getData("text");
-if (!t) return;
-e.preventDefault();
-cAct({ kind: "type", text: t });
-});
-
-window.addEventListener("keydown", e => {
-if ($("#viewChrome").hidden) return;
-if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
-const ae = document.activeElement;
-if (ae && ae.matches && ae.matches("input, textarea, select")) return;
-if (ae && ae.closest && ae.closest("#viewChrome") && ae !== document.body) return;
-if (e.key.toLowerCase() !== "a") return;
-if (!CH.ready) return;
-e.preventDefault();
-CH.stage.focus();
-cAct({ kind: "key", key: (e.ctrlKey ? "Control" : "Meta") + "+A" });
-});
-
-const stageRO = new ResizeObserver(() => {
-fitCanvas();
-if (!CH.ready) return;
-clearTimeout(CH.viewTimer);
-CH.viewTimer = setTimeout(() => pushViewport(false), 280);
-});
-stageRO.observe(CH.stage);
-window.addEventListener("resize", () => { fitCanvas(); });
-
-cPaintDownloads();
-cPaintTabs();
-
-/* ================= tor ================= */
-const T = { rfb: null, running: false, status: "idle", error: "", connected: false, socks: false, deps: {}, es: null, poll: null, ro: null, fb: "" };
-
-function tStatus(text, cls){
-const el = $("#tStat");
-el.textContent = text;
-el.className = "tstat" + (cls ? " " + cls : "");
-}
 function tPaintDeps(deps){
-const box = $("#tDeps");
-box.innerHTML = "";
-const labels = { Xvfb: "xvfb", x11vnc: "x11vnc", websockify: "websockify", novnc: "novnc", ws: "ws module", browser: "tor browser" };
-for (const [k, label] of Object.entries(labels)){
-const d = document.createElement("span");
-d.className = "dep " + (deps[k] ? "ok" : "bad");
-d.textContent = label + (deps[k] ? " ✓" : " ✕");
-box.appendChild(d);
-}
 const missing = Object.entries(deps).filter(([, v]) => !v).map(([k]) => labels[k]);
-const msg = $("#tDepMsg");
-if (missing.length) msg.innerHTML = "missing: <code>" + escapeHtml(missing.join(", ")) + "</code><br>run <code>bash scripts/tor-setup.sh</code> then restart the server";
-else msg.innerHTML = "everything present — press <b>start tor</b>";
-}
 function tLogLine(line){
-const box = $("#tLog");
-const d = document.createElement("div");
-if (/fail|error|exited|blocked/i.test(line)) d.className = "e";
-d.textContent = line;
-box.appendChild(d);
-box.scrollTop = 1e9;
-while (box.children.length > 400) box.removeChild(box.firstChild);
-}
 function tSetConnected(on){
 T.connected = on;
 $("#tStart").disabled = on || T.running;
@@ -3252,13 +2450,6 @@ function tConnect(){
 const RFB = window.__RFB;
 if (!RFB){ tStatus("viewer module missing — reload", "bad"); return; }
 if (T.rfb) tDisconnect();
-const url = (location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/vnc/ws";
-try{
-T.rfb = new RFB($("#tScreen"), url, { shared: true, wsProtocols: ["binary"] });
-}catch(err){
-tStatus("viewer failed: " + err.message, "bad");
-return;
-}
 tApplyScaling();
 T.rfb.background = "#000";
 T.rfb.qualityLevel = 6;

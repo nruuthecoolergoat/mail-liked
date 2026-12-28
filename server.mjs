@@ -1530,48 +1530,6 @@ async function suBatch(count, minDelay, maxDelay) {
 
 /* keep cycling until the pool actually holds the target number of live accounts.
    one failure does not end it; three in a row does. */
-async function suFill(target, minDelay, maxDelay) {
-  const want = Math.max(1, Math.min(50, Number(target) || 1));
-  const lo = Math.max(5, Number(minDelay) || 60) * 1000;
-  const hi = Math.max(lo, (Number(maxDelay) || 120) * 1000);
-  const cap = want + 8;
-  let made = 0, fails = 0, tries = 0;
-  const readyNow = () => vReady().filter(a => a.kind === "clerk").length;
-  SU.batch = { mode: "fill", target: want, made: 0, fails: 0 };
-  suLog("filling pool to " + want + " live account(s)");
-
-  for (;;) {
-    if (SU.abort) { suLog("stopped", "w"); break; }
-    const ready = readyNow();
-    if (ready >= want) { suLog("pool holds " + ready + "/" + want + " — target met", "s"); break; }
-    if (tries >= cap) { suLog("gave up after " + tries + " attempt(s) — pool " + ready + "/" + want, "w"); break; }
-    tries++;
-    suLog("=== attempt " + tries + " · pool " + ready + "/" + want + " ===");
-    try {
-      await suOne();
-      made++; fails = 0;
-      SU.batch.made = made;
-      SU.batch.fails = 0;
-    } catch (e) {
-      fails++;
-      SU.batch.fails = fails;
-      SU.lastError = e.message;
-      suLog("cycle failed: " + e.message, "e");
-      if (fails >= 3) { suLog("three failures in a row — stopping", "e"); break; }
-    }
-    if (readyNow() >= want) continue;
-    if (SU.abort) break;
-    const w = lo + Math.random() * (hi - lo);
-    suLog("pacing " + Math.round(w / 1000) + "s");
-    for (let waited = 0; waited < w; waited += 1000) {
-      if (SU.abort) break;
-      await sleep(Math.min(1000, w - waited));
-    }
-  }
-  const end = readyNow();
-  suLog("fill finished: " + made + " added, " + fails + " failed, pool " + end + "/" + want, end >= want ? "s" : "w");
-  SU.batch = null;
-}
 
 function suKick(opts, count, minDelay, maxDelay) {
   if (SU.running) throw new Error("a signup is already running");
