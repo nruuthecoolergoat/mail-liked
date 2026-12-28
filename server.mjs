@@ -24,7 +24,7 @@ import { fileURLToPath } from "node:url";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 8787);
-const BUILD_ID = "v7.10-challenge";
+const BUILD_ID = "v7.11-captcha";
 const DATA = path.join(HERE, ".data");
 const DL = path.join(DATA, "downloads");
 const PADS = path.join(DATA, "pads");
@@ -1444,6 +1444,10 @@ return bad.length;
    then anything named after the widget. scroll it into view before measuring —
    the pane can be 330px tall and the card is taller, so an unscrolled rect is
    off-screen and a click at that y lands on nothing. */
+/* find the challenge by geometry. visible iframes first, then checkbox roles,
+   then anything named after the widget. scroll it in, and if the rect is still
+   off-screen move the window too — the pane can be 330px tall and the card is
+   taller, so an off-screen rect means a click at that y hits nothing. */
 async function suFindChallenge(sid) {
 return await suEval(sid, `
 const vis = e => {
@@ -1460,15 +1464,18 @@ const cands = [
 if (!cands.length) return null;
 const el = cands[0];
 try { el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" }); } catch (e) { try { el.scrollIntoView(); } catch (e2) {} }
-const r = el.getBoundingClientRect();
-const frame = el.tagName === "IFRAME";
+let r = el.getBoundingClientRect();
+if (r.top < 4 || r.bottom > innerHeight - 4) {
+  window.scrollBy(0, Math.round(r.top - Math.max(40, innerHeight / 3)));
+  r = el.getBoundingClientRect();
+}
 return {
   tag: el.tagName,
   cls: String(el.className || "").slice(0, 50),
   src: String(el.src || "").slice(0, 70),
-  x: Math.round(frame ? r.left + 28 : r.left + r.width / 2),
-  y: Math.round(frame ? r.top + Math.min(34, r.height / 2) : r.top + r.height / 2),
+  left: Math.round(r.left), top: Math.round(r.top),
   w: Math.round(r.width), h: Math.round(r.height),
+  frame: el.tagName === "IFRAME",
   vw: innerWidth, vh: innerHeight, scrollY: Math.round(scrollY), n: cands.length
 };`);
 }
@@ -1483,18 +1490,25 @@ if (/\\bsuccess\\b/i.test(document.body.innerText)) return true;
 const live = [...document.querySelectorAll("iframe")].filter(e => { const r = e.getBoundingClientRect(); return r.width > 4 && r.height > 4; });
 return live.length === 0;`).catch(() => false);
 
+/* "passed" | "clicked" | "none". the caller decides what none means, because on
+   the plain form there is nothing to click and the form should just be sent,
+   while on the protect card it means the widget has not painted yet. */
 async function suSolveChallenge(sid) {
+/* the client pushes the stage size and it lands back near 330px, which puts the
+   widget under the fold. re-assert a real window before measuring. */
+if (FR.vh < 600 || FR.vw < 900) await setViewport(1280, 1000).catch(() => {});
 const w = await suFindChallenge(sid);
-if (!w) {
-const f = await suEval(sid, "return document.querySelectorAll('iframe').length").catch(() => "?");
-suLog("no challenge widget to click (iframes=" + f + ")", "w");
-return false;
+if (!w) return "none";
+suLog("challenge " + w.tag + " " + (w.cls || w.src || "-") + " " + w.w + "x" + w.h + " @" + w.left + "," + w.top + " of " + w.vw + "x" + w.vh + " scrollY=" + w.scrollY + " cands=" + w.n, "w");
+const spots = w.frame
+  ? [[28, Math.round(w.h / 2)], [24, Math.round(w.h / 2) - 7], [34, Math.round(w.h / 2) + 7]]
+  : [[Math.round(w.w / 2), Math.round(w.h / 2)]];
+for (const [dx, dy] of spots) {
+await suClickAt(sid, w.left + dx, w.top + dy);
+await sleep(1500);
+if (await suChallengePassed(sid)) { suLog("challenge passed", "s"); return "passed"; }
 }
-suLog("challenge " + w.tag + " " + (w.cls || w.src || "-") + " " + w.w + "x" + w.h + " @" + w.x + "," + w.y + " of " + w.vw + "x" + w.vh + " scrollY=" + w.scrollY + " cands=" + w.n, "w");
-await suClickAt(sid, w.x, w.y);
-await sleep(2200);
-if (await suChallengePassed(sid)) { suLog("challenge passed", "s"); return true; }
-return false;
+return "clicked";
 }
 
 /* react to whatever the page shows. the client is already signed out and wiped
@@ -1567,10 +1581,19 @@ const failed = /Verification didn.t complete/i.test(s.txt);
 /* the widget is usually the only thing on this card and it lands after the code
    as often as before it. not gated on a selector, so a bad detection cannot
    skip it — the finder reports what it saw either way. */
-if (!s.token && ts < 24) {
-ts++;
-await suSolveChallenge(ven);
-await sleep(1100);
+/* the widget is usually the only thing on this card and it paints late. keep
+   looking, click the moment it exists, and never share the pre-code budget. */
+if (!s.token) {
+const r = await suSolveChallenge(ven);
+if (r === "passed") { await sleep(800); continue; }
+if (r === "clicked") { tries++; await sleep(1000); continue; }
+if (tries > 30) {
+suLog("challenge never accepted after " + tries + " clicks — handing over", "e");
+manual = true;
+end = Date.now() + 600000;
+continue;
+}
+await sleep(1400);
 continue;
 }
 if (s.token && !s.fields && nudges < 10) {
@@ -1664,11 +1687,13 @@ continue;
 
 /* the challenge gates the submit: without a token venice takes the form, mails
    a code, then rejects it with "Verification didn't complete" */
-if (!s.token && !s.code && ts < 24) {
-ts++;
-await suSolveChallenge(ven);
-await sleep(900);
-continue;
+/* the widget may or may not be on the form. click it when it is, fall through
+   to the submit when it is not — a none result costs no budget, so nothing gets
+   burned while there is nothing to click. */
+if (!s.token && !s.code) {
+const r = await suSolveChallenge(ven);
+if (r === "passed") { await sleep(700); continue; }
+if (r === "clicked") { tries++; await sleep(900); continue; }
 }
 
 if (s.code && Date.now() - codeAt > 25000) {
@@ -1695,7 +1720,7 @@ return true;`);
 if (got) { await suType(ven, "Nru"); await suEnter(ven); nameSet = true; suLog("filled a name step"); await sleep(1100); continue; }
 }
 
-if (s.hasEmail && s.hasPw && !s.code && s.emailVal === alias && !s.pwEmpty && (!s.turnstile || s.token) && submits < 25 && Date.now() - lastSubmit > 9000) {
+if (s.hasEmail && s.hasPw && !s.code && s.emailVal === alias && !s.pwEmpty && (!s.turnstile || s.token || tries >= 12) && submits < 25 && Date.now() - lastSubmit > 4000) {
 submits++; lastSubmit = Date.now(); submittedAt = Date.now();
 await suFocus(ven, "input[type=password]").catch(() => {});
 await suEnter(ven);
