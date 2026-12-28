@@ -5,16 +5,85 @@
 set -uo pipefail
 
 REPO=/workspaces/mail-liked
-LOG="$REPO/server.log"
 MARK_SERVER=JS_EOF
 MARK_INDEX=HTML_EOF
 MARK_SELF=PULL_EOF
 FIXED=""
 
+# --- wrapper repair helpers -------------------------------------------------
+# A paste into the web editor can carry its own shell wrapper: a `cd /…` /
+# `cat > file <<'MARK'` preamble, the bare MARK line, and leftover shell text
+# at the bottom. node parses none of it. Detection is signature first, so a
+# healthy file is never touched.
+needs_fix() {
+  local f="$1" mark="$2"
+  [ -f "$f" ] || return 1
+  head -n 12 "$f" | grep -qE '^[[:space:]]*(cd[[:space:]]+/|cat[[:space:]]+>)' && return 0
+  head -n 12 "$f" | grep -qF "$mark" && return 0
+  grep -qxF "$mark" "$f" 2>/dev/null && return 0
+  return 1
+}
+
+repair_file() {
+  local f="$1" mark="$2" quiet="${3:-}" rc
+  needs_fix "$f" "$mark" || return 1
+  node - "$f" "$mark" <<'NODE'
+const fs = require("node:fs");
+const f = process.argv[2], mark = process.argv[3];
+const src = fs.readFileSync(f, "utf8");
+const lines = src.split("\n");
+const esc = mark.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const opener = new RegExp("^\\s*cat\\s+>\\s*\\S*\\s*<<\\s*['\"]?" + esc);
+const bare = new RegExp("^\\s*" + esc + "\\s*$");
+const cdLine = /^\s*cd\s+\//;
+/* a banner comment that lost its closing star, e.g. "/* ---- x ---- /" */
+const banner = l => /^\s*\/\*/.test(l) && /-{3,}/.test(l) && /[^*]\/\s*$/.test(l);
+
+let end = lines.length;
+for (let i = lines.length - 1; i >= 0; i--) if (bare.test(lines[i])) { end = i; break; }
+
+let start = 0;
+const horizon = Math.min(end, 12);
+for (let i = 0; i < horizon; i++) if (opener.test(lines[i])) { start = i + 1; break; }
+while (start < end && (lines[start].trim() === "" || cdLine.test(lines[start]))) start++;
+
+const out = lines.slice(start, end).map(l => banner(l) ? l.replace(/\/\s*$/, "*/") : l);
+while (out.length && out[0].trim() === "") out.shift();
+while (out.length && out[out.length - 1].trim() === "") out.pop();
+if (!out.length) { console.error("nothing left after the strip"); process.exit(2); }
+const text = out.join("\n") + "\n";
+if (text === src) process.exit(1);
+fs.writeFileSync(f, text);
+process.exit(0);
+NODE
+  rc=$?
+  case $rc in
+    0) FIXED="$FIXED $f"; [ -n "$quiet" ] || echo "  fixed  $f"; return 0 ;;
+    2) echo "  WARN   could not repair $f"; return 1 ;;
+    *) return 1 ;;
+  esac
+}
+
+# --- run from a private snapshot -------------------------------------------
+# bash re-reads its script while it runs, and the reset below rewrites pull.sh
+# underneath it. exec a copy so a mid-run rewrite can never corrupt the parse.
+if [ "${PULL_SNAP:-0}" != 1 ]; then
+  SNAP=$(mktemp /tmp/pull.XXXXXX.sh) || { echo "FAIL no temp dir"; exit 1; }
+  cp -- "$0" "$SNAP" || { echo "FAIL could not snapshot pull.sh"; exit 1; }
+  repair_file "$SNAP" "$MARK_SELF" quiet || true
+  chmod +x "$SNAP"
+  PULL_SNAP=1 PULL_SELF="$SNAP" exec bash "$SNAP" "$@"
+fi
+SELF="${PULL_SELF:-$0}"
+REPO_PULL="$REPO/pull.sh"
+trap 'rm -f "$SELF"' EXIT
+
+LOG="$REPO/server.log"
+
 cd "$REPO" || { echo "FAIL no repo at $REPO"; exit 1; }
 
 # --- branch: get onto main instead of refusing ---
-BRANCH=$(git rev-parse --abbrev-ref HEAD)
+BRANCH=$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo "?")
 if [ "$BRANCH" != "main" ]; then
   echo "on '$BRANCH' — switching to main"
   git switch main 2>/dev/null || git switch -c main --track origin/main
@@ -29,49 +98,15 @@ if ! git reset --hard origin/main; then
 fi
 echo "synced to $(git rev-parse --short origin/main)"
 
-# --- sanitise: a paste into the web editor can carry its own shell wrapper ---
-# The signature is a `cd /…` or `cat > file <<'MARK'` line at the top plus the
-# bare MARK line and leftover shell text at the bottom; node parses neither.
-# Detection is signature-first and the MARK has to sit in the last 40 lines, so
-# a healthy file is never touched. Repairs are pushed back so origin/main stays
-# clean and the next pull has nothing to fix.
-wrapped() {
-  local first
-  [ -f "$1" ] || return 1
-  first=$(grep -m1 -v '^[[:space:]]*$' "$1" 2>/dev/null || true)
-  echo "$first" | grep -qE '^(cd /|cat > )'
-}
-mark_line() { grep -nx "$1" "$2" 2>/dev/null | tail -1 | cut -d: -f1; }
-strip_wrapper() {
-  node -e '
-const fs = require("fs");
-const f = process.argv[1], mark = process.argv[2];
-let s = fs.readFileSync(f, "utf8").split("\n");
-const cut = s.findIndex(l => l.trim() === mark);
-if (cut >= 0) s = s.slice(0, cut);
-while (s.length && (/^cd \//.test(s[0].trim()) || /^cat > /.test(s[0].trim()))) s.shift();
-while (s.length && s[0].trim() === "") s.shift();
-fs.writeFileSync(f, s.join("\n").replace(/\s*$/, "") + "\n");
-' "$1" "$2"
-}
-clean_file() {
-  local f="$1" mark="$2" total line
-  [ -f "$f" ] || return 0
-  total=$(wc -l < "$f")
-  line=$(mark_line "$mark" "$f" || true)
-  if wrapped "$f"; then :
-  elif [ -n "${line:-}" ] && [ $((total - line)) -le 40 ]; then :
-  else return 0; fi
-  strip_wrapper "$f" "$mark"
-  FIXED="$FIXED $f"
-}
-clean_file server.mjs "$MARK_SERVER"
-clean_file index.html "$MARK_INDEX"
+# --- repair whatever the editor wrapped ---
+repair_file server.mjs "$MARK_SERVER" || true
+repair_file index.html "$MARK_INDEX" || true
 
 if [ -n "$FIXED" ]; then
-  echo "  fixed  shell wrapper stripped from:$FIXED"
-  if git -c user.email=fix@local -c user.name=fix commit -qam "pull.sh: strip a pasted shell wrapper" >/dev/null 2>&1 \
-     && git push -q origin main >/dev/null 2>&1; then
+  echo "  repair:$FIXED"
+  if git add -A -- server.mjs index.html \
+     && git -c user.email=fix@local -c user.name=fix commit -qm "pull.sh: strip a pasted shell wrapper" \
+     && git push -q origin main; then
     echo "  pushed the repair to origin/main"
   else
     echo "  note   repair is local only — push it, or the next pull re-breaks it"
@@ -80,12 +115,16 @@ fi
 
 # a server.mjs that still will not parse has nothing worth starting
 if ! node --check server.mjs >/dev/null 2>/tmp/lf-check; then
-  echo "FAIL server.mjs still will not parse after the strip"
-  sed -n '1,6p' server.mjs; echo "…"; tail -6 server.mjs
-  sed -n '1,6p' /tmp/lf-check
+  echo "FAIL server.mjs still will not parse"
+  echo "--- first 8 lines ---"; sed -n '1,8p' server.mjs
+  echo "--- last 6 lines ---";  tail -6 server.mjs
+  echo "--- node ---";           sed -n '1,10p' /tmp/lf-check
   exit 1
 fi
-head -1 index.html | grep -qE '^(<!--|<!DOCTYPE)' || echo "  WARN index.html does not start with a comment or doctype"
+if head -1 index.html | grep -qE '^(<!--|<!DOCTYPE)'; then :; else
+  echo "WARN index.html does not start with a comment or doctype"
+  sed -n '1,5p' index.html
+fi
 
 # --- verification: warn only, never block ---
 echo "== verifying =="
@@ -264,13 +303,13 @@ else
   exit 1
 fi
 
-# --- self-heal: pull.sh is reset from origin on every run, so a wrapped copy at
-# origin never clears itself. rewrite it, push it, and say so. last thing in the
-# file, so nothing below still has to be parsed out of a file being rewritten. ---
-if wrapped "$0"; then
-  strip_wrapper "$0" "$MARK_SELF"
-  if git -c user.email=fix@local -c user.name=fix commit -qam "pull.sh: strip its own pasted wrapper" >/dev/null 2>&1 \
-     && git push -q origin main >/dev/null 2>&1; then
+# --- self-heal: the repo copy is reset from origin on every run, so a wrapped
+# copy at origin never clears itself. repair the repo file, push it, say so.
+# this runs from the snapshot, so rewriting pull.sh cannot disturb the parse. ---
+if repair_file "$REPO_PULL" "$MARK_SELF"; then
+  if git add -A -- pull.sh \
+     && git -c user.email=fix@local -c user.name=fix commit -qm "pull.sh: strip its own pasted wrapper" \
+     && git push -q origin main; then
     echo "fixed  pull.sh itself was wrapped — cleaned and pushed"
   else
     echo "WARN pull.sh itself was wrapped — cleaned locally, push failed; run ./pull.sh again"
