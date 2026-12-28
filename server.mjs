@@ -988,6 +988,7 @@ opened message is the only hard proof that a row belongs to this cycle, so it
 is checked before the timestamp is trusted. */
 const SFILE = path.join(DATA, "signup.json");
 const ALIAS_FILE = path.join(DATA, "used-aliases.txt");
+const CODES_FILE = path.join(DATA, "used-codes.txt");
 const SIGNUP_URL = "https://venice.ai/sign-up";
 const TUTA_HOSTS = ["https://app.tuta.com/", "https://app.tutanota.com/", "https://tuta.com/login"];
 const EMAIL_SEL = "input[type=email],input[name=emailAddress],input[autocomplete=email]";
@@ -1100,10 +1101,14 @@ function netStop() { NET.on = false; NET.tabId = null; NET.sid = null; }
 async function suNewAlias() {
 const dom = (SU.config.aliasDomain || "").trim().replace(/^@/, "");
 if (!dom) throw new Error("alias domain not set — put it in the signup panel first");
+/* an alias that already produced an account is spent, whether or not it made
+   it into the file (a crash between mint and append must not leak one) */
+const taken = new Set(vState.accounts.map(a => String(a.label || "").toLowerCase()).filter(Boolean));
 for (let i = 0; i < 40; i++) {
 const a = "v7-" + Math.random().toString(36).slice(2, 8) + "@" + dom;
-const seen = await fsp.readFile(ALIAS_FILE, "utf8").catch(() => "");
-if (seen.includes(a)) continue;
+if (taken.has(a.toLowerCase())) continue;
+const seen = (await fsp.readFile(ALIAS_FILE, "utf8").catch(() => "")).toLowerCase();
+if (seen.includes(a.toLowerCase())) continue;
 await fsp.appendFile(ALIAS_FILE, a + " " + new Date().toISOString() + "\n").catch(() => {});
 return a;
 }
@@ -1204,6 +1209,7 @@ const suStateOf = sid => suEval(sid, `
     url: location.href,
     offsite: ${OFFSITE}.test(location.href),
     hasEmail: !!em, emailEmpty: !!em && !em.value,
+    emailVal: em ? em.value : "",
     hasPw: !!pw, pwEmpty: !!pw && !pw.value,
     code: !!q(${JSON.stringify(CODE_SEL)}),
     turnstile: !!document.querySelector(${JSON.stringify(TURNSTILE)}),
@@ -1336,39 +1342,51 @@ return body;
 /* the floor is the submit, not the wait: nothing that already sat in the inbox
 when this cycle submitted can win. the alias in the opened message is checked
 first, and the timestamp only decides when the alias is not visible at all. */
+/* a row only counts if it is not already spent, and if any alias visible in it
+   is ours. codes consumed by earlier cycles live in a file so a restarted
+   process cannot pick one up again. */
 async function suFreshCode(sid, baseline, submittedAt, alias) {
 await suEnsureList(sid);
 const end = Date.now() + 150000;
 const floor = Math.max(0, (submittedAt || Date.now()) - 5000);
 const checked = new Set(), rejected = new Set();
+const used = new Set((await fsp.readFile(CODES_FILE, "utf8").catch(() => ""))
+.split("\n").map(l => l.split(/\s+/)[0]).filter(Boolean));
+const anyAlias = /v7-[a-z0-9]{4,8}@[a-z0-9.-]+/i;
 let relaxed = false, lastLog = 0, fallback = null;
 
 const take = (code, why) => {
 suLog("code " + code + " — " + why, why.includes("alias") ? "s" : "w");
 baseline.add(code);
+fsp.appendFile(CODES_FILE, code + " " + new Date().toISOString() + "\n").catch(() => {});
 return code;
 };
 
 while (Date.now() < end) {
 if (SU.abort) throw new Error("aborted");
-const rows = (await suRows(sid)).filter(x =>
-!baseline.has(x.code) && !rejected.has(x.code) &&
-/verification code|is your code|security code|venice/i.test(x.ctx));
+const rows = (await suRows(sid)).filter(x => {
+if (baseline.has(x.code) || rejected.has(x.code) || used.has(x.code)) return false;
+if (!/verification code|is your code|security code|venice/i.test(x.ctx)) return false;
+/* a row that names some other alias belongs to some other cycle */
+const named = (x.preview.match(anyAlias) || [])[0];
+if (named && alias && named.toLowerCase() !== alias.toLowerCase()) return false;
+return true;
+});
 const fresh = rows.filter(x => x.ts && x.ts >= floor).sort((a, b) => b.ts - a.ts);
 const pool = fresh.length ? fresh : (relaxed ? [...rows].sort((a, b) => b.ts - a.ts) : []);
 
 const todo = pool.filter(x => !checked.has(x.code)).slice(0, 3);
 for (const cand of todo) {
-  checked.add(cand.code);
-  if (alias && cand.preview.toLowerCase().includes(alias.toLowerCase())) return take(cand.code, "alias in the row preview");
-  const body = await suOpenRow(sid, cand.code);
-  if (body && alias && body.toLowerCase().includes(alias.toLowerCase())) return take(cand.code, "alias confirmed in the message");
-  if (body && alias && !body.toLowerCase().includes("venice") && !body.toLowerCase().includes("code")) rejected.add(cand.code);
+checked.add(cand.code);
+if (alias && cand.preview.toLowerCase().includes(alias.toLowerCase())) return take(cand.code, "alias in the row preview");
+const body = await suOpenRow(sid, cand.code);
+if (body && alias && body.toLowerCase().includes(alias.toLowerCase())) return take(cand.code, "alias confirmed in the message");
+if (body && alias && !body.toLowerCase().includes("venice") && !body.toLowerCase().includes("code")) rejected.add(cand.code);
 }
 if (pool.length) {
-  fallback = pool[0].code;
-  if (pool.length === 1) return take(fallback, "only candidate, alias not in the body");
-  if (Date.now() - (submittedAt || 0) > 25000) return take(fallback, "newest by timestamp, alias never visible");
+fallback = pool[0].code;
+if (pool.length === 1) return take(fallback, "only candidate, alias not in the body");
+if (Date.now() - (submittedAt || 0) > 25000) return take(fallback, "newest by timestamp, alias never visible");
 }
 
 if (!relaxed && Date.now() > end - 55000) { relaxed = true; suLog("relaxing the freshness floor", "w"); }
@@ -1425,10 +1443,10 @@ missing (a sessionless form satisfied the old gate and got handed straight back)
 async function suDrive(ven, tuta, baseline, alias, opts) {
 let codeAt = 0, ts = 0, submits = 0, lastSubmit = 0, nameSet = false, lastDump = Date.now();
 let retries = 0, lastRetry = 0, lastPoll = 0, offsite = 0, badCodes = 0, refilled = 0, resends = 0;
-let blankAt = 0, blankTries = 0;
+let blankAt = 0, blankTries = 0, protectAt = 0;
 let submittedAt = Date.now();
 let manual = !!opts.manual;
-let end = Date.now() + (manual ? 600000 : 360000);
+let end = Date.now() + (manual ? 600000 : 420000);
 if (manual) suLog("manual mode — clear the check in the pane, the loop keeps watching");
 
 while (Date.now() < end) {
@@ -1437,175 +1455,179 @@ const s = await suStateOf(ven);
 if (REJECT_TEXT.test(s.txt)) throw new Error("venice says: " + s.txt.slice(0, 200));
 
 if (CODE_BAD.test(s.txt) && codeAt) {
-  badCodes++;
-  suLog("code rejected (" + badCodes + ") — asking for a new one", "w");
-  codeAt = 0;
-  if (badCodes >= 4) throw new Error("four codes rejected — venice keeps refusing them");
-  if (resends < 2) {
-    resends++;
-    const hit = await suClickText(ven, /resend|send a new code|send again|new code|get a new/i);
-    suLog(hit ? "clicked resend (" + hit + ")" : "no resend control found", hit ? "" : "w");
-    if (hit) submittedAt = Date.now();
-  }
-  await sleep(2400);
-  continue;
+badCodes++;
+suLog("code rejected (" + badCodes + ") — asking for a new one", "w");
+codeAt = 0;
+if (badCodes >= 4) throw new Error("four codes rejected — venice keeps refusing them");
+if (resends < 2) {
+resends++;
+const hit = await suClickText(ven, /resend|send a new code|send again|new code|get a new/i);
+suLog(hit ? "clicked resend (" + hit + ")" : "no resend control found", hit ? "" : "w");
+if (hit) submittedAt = Date.now();
+}
+await sleep(2400);
+continue;
 }
 
 if (s.offsite) {
-  offsite++;
-  if (offsite > 6) throw new Error("kept landing on an offsite oauth host");
-  suLog("offsite: " + s.url.slice(0, 60) + " — back to signup", "w");
-  await CH.cdp.send("Page.navigate", { url: SIGNUP_URL }, ven).catch(() => {});
-  await sleep(3800);
-  continue;
+offsite++;
+if (offsite > 6) throw new Error("kept landing on an offsite oauth host");
+suLog("offsite: " + s.url.slice(0, 60) + " — back to signup", "w");
+await CH.cdp.send("Page.navigate", { url: SIGNUP_URL }, ven).catch(() => {});
+await sleep(3800);
+continue;
 }
 
+/* the challenge can land before the code step or after it. either way the card
+   comes back with fields, so the same fill -> solve -> submit path handles it.
+   only nudge the page when there is nothing to type into. */
 const protect = /protect-check|Verification didn.t complete/i.test(s.url + " " + s.txt);
 if (protect && SU.stage !== "protect-check") {
-  const tid = CH.sessions.get(ven) && CH.sessions.get(ven).targetId;
-  if (tid) await setActive(tid).catch(() => {});
-  suStage("protect-check");
+const tid = CH.sessions.get(ven) && CH.sessions.get(ven).targetId;
+if (tid) await setActive(tid).catch(() => {});
+suStage("protect-check");
 }
+if (!protect) protectAt = 0;
 
 if (protect) {
-  const failed = /Verification didn.t complete/i.test(s.txt);
-  if (failed && !manual && retries < 5 && Date.now() - lastRetry > 45000) {
-    retries++; lastRetry = Date.now();
-    const tid = CH.sessions.get(ven) && CH.sessions.get(ven).targetId;
-    if (tid) await setActive(tid).catch(() => {});
-    const hit = await suClickText(ven, /try again|retry|verify/i);
-    if (!hit) await suClickAt(ven, 300, 380);
-    suLog("protect retry " + retries + "/5" + (hit ? "" : " (body click)"), "w");
-    await sleep(4500);
-    continue;
-  }
-  if (failed && !manual && retries >= 5) {
-    manual = true;
-    end = Date.now() + 600000;
-    const tid = CH.sessions.get(ven) && CH.sessions.get(ven).targetId;
-    if (tid) await setActive(tid).catch(() => {});
-    suLog("!! the check will not clear itself — take over in the pane", "e");
-    suLog("   click Try again, then whatever it asks. the loop grabs the cookie the moment it exists.");
-  }
-  if (manual) {
-    if (s.hasEmail && s.emailEmpty && refilled < 4) { refilled++; if (await suFill(ven, EMAIL_SEL, alias)) suLog("refilled the alias after a reset", "w"); }
-    if (s.hasPw && s.pwEmpty) { if (await suFill(ven, "input[type=password]", genPass())) suLog("refilled a password", "w"); }
-    if (s.hasEmail && s.hasPw && !s.emailEmpty && !s.pwEmpty && Date.now() - lastSubmit > 8000 && submits < 20) {
-      submits++; lastSubmit = Date.now(); submittedAt = Date.now();
-      await suFocus(ven, "input[type=password]").catch(() => {});
-      await suEnter(ven);
-      suLog("resubmitted");
-      await sleep(3800);
-      continue;
-    }
-    if (Date.now() - lastDump > 20000) { lastDump = Date.now(); suLog("manual: " + s.txt.slice(0, 110)); }
-    await sleep(1800);
-    continue;
-  }
-  if (!failed && Date.now() - lastPoll > 15000) { lastPoll = Date.now(); await suClickText(ven, /verify|continue|try again/i); }
-  await sleep(1400);
-  continue;
+const failed = /Verification didn.t complete/i.test(s.txt);
+if (manual) {
+if (s.hasEmail && s.emailVal !== alias && refilled < 6) { refilled++; if (await suFill(ven, EMAIL_SEL, alias)) suLog("refilled the alias after a reset", "w"); }
+if (s.hasPw && s.pwEmpty) { if (await suFill(ven, "input[type=password]", genPass())) suLog("refilled a password", "w"); }
+if (s.hasEmail && s.hasPw && !s.code && s.emailVal === alias && !s.pwEmpty && Date.now() - lastSubmit > 8000 && submits < 25) {
+submits++; lastSubmit = Date.now(); submittedAt = Date.now();
+await suFocus(ven, "input[type=password]").catch(() => {});
+await suEnter(ven);
+suLog("resubmitted");
+await sleep(3800);
+continue;
+}
+if (Date.now() - lastDump > 20000) { lastDump = Date.now(); suLog("manual: " + s.txt.slice(0, 110)); }
+await sleep(1800);
+continue;
+}
+if (!s.fields) {
+if (failed && retries < 6 && Date.now() - lastRetry > 30000) {
+retries++; lastRetry = Date.now();
+const tid = CH.sessions.get(ven) && CH.sessions.get(ven).targetId;
+if (tid) await setActive(tid).catch(() => {});
+const hit = await suClickText(ven, /try again|retry|verify/i);
+if (!hit) await suClickAt(ven, 300, 380);
+suLog("protect retry " + retries + "/6" + (hit ? "" : " (body click)"), "w");
+await sleep(3500);
+continue;
+}
+if (failed && retries >= 6) {
+manual = true;
+end = Date.now() + 600000;
+const tid = CH.sessions.get(ven) && CH.sessions.get(ven).targetId;
+if (tid) await setActive(tid).catch(() => {});
+suLog("!! the check will not clear itself — take over in the pane", "e");
+suLog("   click Try again, then whatever it asks. the loop grabs the cookie the moment it exists.");
+continue;
+}
+if (!failed && Date.now() - lastPoll > 15000) { lastPoll = Date.now(); await suClickText(ven, /verify|continue|try again/i); }
+await sleep(1200);
+continue;
+}
+if (!protectAt) { protectAt = Date.now(); suLog("card is back with fields — refilling, solving, resubmitting", "w"); }
 }
 
-/* the card is server-rendered and the form inside it is clerk. a heading with
-   no fields is a component still pinned to a dead client — reset, reload, and
-   say what the page was doing behind the blank card. */
 if (s.heading && !s.fields && !s.code && !s.turnstile) {
-  if (!blankAt) { blankAt = Date.now(); suLog("card rendered but no form — client still pinned", "w"); }
-  if (Date.now() - blankAt > 12000) {
-    suBlankEvidence();
-    if (blankTries >= 3) throw new Error("signup form never mounted after " + blankTries + " reset(s) — see the lines above");
-    blankTries++;
-    blankAt = Date.now();
-    suLog("sign-out, wipe and reload (" + blankTries + "/3)", "w");
-    await suResetClient(ven);
-    await CH.cdp.send("Page.navigate", { url: SIGNUP_URL + "?r=" + Date.now() }, ven).catch(() => {});
-    await sleep(3000);
-    continue;
-  }
+if (!blankAt) { blankAt = Date.now(); suLog("card rendered but no form — client still pinned", "w"); }
+if (Date.now() - blankAt > 12000) {
+suBlankEvidence();
+if (blankTries >= 3) throw new Error("signup form never mounted after " + blankTries + " reset(s) — see the lines above");
+blankTries++;
+blankAt = Date.now();
+suLog("sign-out, wipe and reload (" + blankTries + "/3)", "w");
+await suResetClient(ven);
+await CH.cdp.send("Page.navigate", { url: SIGNUP_URL + "?r=" + Date.now() }, ven).catch(() => {});
+await sleep(3000);
+continue;
+}
 } else blankAt = 0;
 
-/* only a live session is worth handing back, and only if it exchanges */
 if (s.session && s.fields && !s.code) {
-  const c0 = await suCookie(ven);
-  if (c0) {
-    const p = await vProbeCookie(c0);
-    if (!p.err) { suLog("existing session exchanges — taking it"); return c0; }
-    suLog("session cookie did not exchange (" + p.err + ") — filling instead", "w");
-  }
+const c0 = await suCookie(ven);
+if (c0) {
+const p = await vProbeCookie(c0);
+if (!p.err) { suLog("existing session exchanges — taking it"); return c0; }
+suLog("session cookie did not exchange (" + p.err + ") — filling instead", "w");
+}
 }
 
-if (s.turnstile && ts < 6 && !s.code) {
-  ts++;
-  const box = await suEval(ven, `
-    const f = document.querySelector(${JSON.stringify(TURNSTILE)});
-    if (!f) return null;
-    const r = f.getBoundingClientRect();
-    if (r.width < 4 || r.height < 4) return null;
-    return { x: Math.round(r.left + Math.min(30, r.width / 2)), y: Math.round(r.top + Math.min(30, r.height / 2)) };`);
-  if (box) { await suClickAt(ven, box.x, box.y); suLog("clicked the challenge widget"); }
-  await sleep(3200);
-  continue;
-}
-
-if (s.hasEmail && s.emailEmpty) {
-  const ok = await suFill(ven, EMAIL_SEL, alias).catch(() => false);
-  suLog(ok ? "email filled: " + alias : "email field would not take the alias", ok ? "s" : "e");
-  await sleep(500);
-  continue;
+/* the field has to hold THIS cycle's alias. chrome autofill leaves the previous
+   one there, and a submit with a stale address mails a code nobody watches. */
+if (s.hasEmail && s.emailVal !== alias) {
+const ok = await suFill(ven, EMAIL_SEL, alias).catch(() => false);
+suLog(ok ? "email set: " + alias : "email field would not take the alias", ok ? "s" : "e");
+await sleep(450);
+continue;
 }
 if (s.hasPw && s.pwEmpty) {
-  const ok = await suFill(ven, "input[type=password]", genPass()).catch(() => false);
-  suLog(ok ? "password filled" : "password field would not take a value", ok ? "s" : "e");
-  await sleep(500);
-  continue;
+const ok = await suFill(ven, "input[type=password]", genPass()).catch(() => false);
+suLog(ok ? "password filled" : "password field would not take a value", ok ? "s" : "e");
+await sleep(450);
+continue;
+}
+
+/* the challenge gates the submit: without a token venice takes the form, mails
+   a code, then rejects it with "Verification didn't complete" */
+if (s.turnstile && !s.token && !s.code && ts < 16) {
+ts++;
+suLog("challenge is up — clicking the checkbox (" + ts + ")");
+const solved = await suSolveChallenge(ven);
+if (!solved) suLog("challenge still unsolved", "w");
+await sleep(900);
+continue;
 }
 
 if (s.code && Date.now() - codeAt > 25000) {
-  suStage("waiting for the code");
-  const tTid = CH.sessions.get(tuta) && CH.sessions.get(tuta).targetId;
-  if (tTid) await setActive(tTid).catch(() => {});
-  const c = await suFreshCode(tuta, baseline, submittedAt, alias);
-  const vTid = CH.sessions.get(ven) && CH.sessions.get(ven).targetId;
-  if (vTid) await setActive(vTid).catch(() => {});
-  suStage("signing up");
-  suLog("code: " + c);
-  await suFill(ven, CODE_SEL, c);
-  await suEnter(ven);
-  codeAt = Date.now();
-  continue;
+suStage("waiting for the code");
+const tTid = CH.sessions.get(tuta) && CH.sessions.get(tuta).targetId;
+if (tTid) await setActive(tTid).catch(() => {});
+const c = await suFreshCode(tuta, baseline, submittedAt, alias);
+const vTid = CH.sessions.get(ven) && CH.sessions.get(ven).targetId;
+if (vTid) await setActive(vTid).catch(() => {});
+suStage("signing up");
+suLog("code: " + c);
+await suFill(ven, CODE_SEL, c);
+await suEnter(ven);
+codeAt = Date.now();
+continue;
 }
 
 if (!s.code && !s.hasPw && !s.hasEmail && !nameSet) {
-  const got = await suEval(ven, `
-    const el = [...document.querySelectorAll(${JSON.stringify(TEXT_SEL)})].find(e => e.offsetParent !== null && !e.value);
-    if (!el) return false;
-    el.focus();
-    return true;`);
-  if (got) { await suType(ven, "Nru"); await suEnter(ven); nameSet = true; suLog("filled a name step"); await sleep(1100); continue; }
+const got = await suEval(ven, `
+const el = [...document.querySelectorAll(${JSON.stringify(TEXT_SEL)})].find(e => e.offsetParent !== null && !e.value);
+if (!el) return false;
+el.focus();
+return true;`);
+if (got) { await suType(ven, "Nru"); await suEnter(ven); nameSet = true; suLog("filled a name step"); await sleep(1100); continue; }
 }
 
-if (s.hasEmail && s.hasPw && !s.code && !s.emailEmpty && !s.pwEmpty && submits < 20 && Date.now() - lastSubmit > 8000) {
-  submits++; lastSubmit = Date.now(); submittedAt = Date.now();
-  await suFocus(ven, "input[type=password]").catch(() => {});
-  await suEnter(ven);
-  suLog("submitted #" + submits + " (enter)");
-  await sleep(2300);
-  if (submits > 1) {
-    const label = await suClickText(ven, /^(continue|next|sign ?up|create account|get started|submit)$/i);
-    if (label) suLog("also clicked: " + label);
-    await sleep(2300);
-  }
-  continue;
+if (s.hasEmail && s.hasPw && !s.code && s.emailVal === alias && !s.pwEmpty && (!s.turnstile || s.token) && submits < 25 && Date.now() - lastSubmit > 9000) {
+submits++; lastSubmit = Date.now(); submittedAt = Date.now();
+await suFocus(ven, "input[type=password]").catch(() => {});
+await suEnter(ven);
+suLog("submitted #" + submits + " (enter)");
+await sleep(2300);
+if (submits > 1) {
+const label = await suClickText(ven, /^(continue|next|sign ?up|create account|get started|submit)$/i);
+if (label) suLog("also clicked: " + label);
+await sleep(2300);
+}
+continue;
 }
 
 if (Date.now() - lastDump > 15000) {
-  lastDump = Date.now();
-  suLog("state: " + s.url.slice(0, 80) + " | fields=" + s.fields + " session=" + s.session + " | " + s.txt.slice(0, 100));
+lastDump = Date.now();
+suLog("state: " + s.url.slice(0, 80) + " | fields=" + s.fields + " token=" + s.token + " | " + s.txt.slice(0, 100));
 }
-await sleep(1400);
+await sleep(1200);
 }
-throw new Error(manual ? "manual window expired" : "signup did not complete in 360s");
+throw new Error(manual ? "manual window expired" : "signup did not complete in 420s");
 }
 
 async function suOne(opts = {}) {
