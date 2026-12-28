@@ -1213,6 +1213,7 @@ const suStateOf = sid => suEval(sid, `
     hasPw: !!pw, pwEmpty: !!pw && !pw.value,
     code: !!q(${JSON.stringify(CODE_SEL)}),
     turnstile: !!document.querySelector(${JSON.stringify(TURNSTILE)}),
+    token: (() => { const el = document.querySelector('input[name="cf-turnstile-response"]'); return !!(el && el.value && el.value.length > 10); })(),
     fields: [...document.querySelectorAll("input:not([type=hidden]),select,textarea")].filter(vis).length,
     heading: /create your venice account/i.test(txt),
     clerk: !!(window.Clerk || window.clerk),
@@ -1436,6 +1437,29 @@ suLog("behind the blank card: " + what + String(n.url || n.text || "").slice(0, 
 return bad.length;
 }
 
+/* the cloudflare checkbox is a cross-origin iframe. a real click at its
+   coordinates reaches it, but the click alone proves nothing — the widget writes
+   a token into a hidden input when it passes. click, then look for that token. */
+async function suSolveChallenge(sid) {
+for (let i = 0; i < 4; i++) {
+const box = await suEval(sid, `
+const f = document.querySelector(${JSON.stringify(TURNSTILE)});
+if (!f) return null;
+const r = f.getBoundingClientRect();
+if (r.width < 4 || r.height < 4) return null;
+return { x: Math.round(r.left + 28 + i * 4), y: Math.round(r.top + Math.min(32, r.height / 2)), w: Math.round(r.width), h: Math.round(r.height) };`);
+if (!box) { if (i === 0) suLog("no challenge widget found to click", "w"); return false; }
+if (i === 0) suLog("challenge rect " + box.x + "," + box.y + " inside " + box.w + "x" + box.h, "w");
+await suClickAt(sid, box.x, box.y);
+await sleep(2000);
+if (await suEval(sid, "const el = document.querySelector('input[name=\"cf-turnstile-response\"]'); return !!(el && el.value && el.value.length > 10)").catch(() => false)) {
+suLog("challenge solved — token present", "s");
+return true;
+}
+}
+return false;
+}
+
 /* react to whatever the page shows. the client is already signed out and wiped
 before this runs, so a form that appears is a form we have to fill — the cookie
 shortcut only fires when a session actually exists, which is the check that was
@@ -1443,7 +1467,7 @@ missing (a sessionless form satisfied the old gate and got handed straight back)
 async function suDrive(ven, tuta, baseline, alias, opts) {
 let codeAt = 0, ts = 0, submits = 0, lastSubmit = 0, nameSet = false, lastDump = Date.now();
 let retries = 0, lastRetry = 0, lastPoll = 0, offsite = 0, badCodes = 0, refilled = 0, resends = 0;
-let blankAt = 0, blankTries = 0, protectAt = 0;
+let blankAt = 0, blankTries = 0, protectAt = 0, nudges = 0;
 let submittedAt = Date.now();
 let manual = !!opts.manual;
 let end = Date.now() + (manual ? 600000 : 420000);
@@ -1453,6 +1477,17 @@ while (Date.now() < end) {
 if (SU.abort) throw new Error("aborted");
 const s = await suStateOf(ven);
 if (REJECT_TEXT.test(s.txt)) throw new Error("venice says: " + s.txt.slice(0, 200));
+
+/* a session means the signup finished. take the cookie before the protect or
+   code branches get another turn at nudging the page. */
+if (s.session && !s.code) {
+const c0 = await suCookie(ven);
+if (c0) {
+const p = await vProbeCookie(c0);
+if (!p.err) { suLog("session is live and exchanges — taking it", "s"); return c0; }
+suLog("session cookie did not exchange (" + p.err + ")", "w");
+}
+}
 
 if (CODE_BAD.test(s.txt) && codeAt) {
 badCodes++;
@@ -1491,6 +1526,26 @@ if (!protect) protectAt = 0;
 
 if (protect) {
 const failed = /Verification didn.t complete/i.test(s.txt);
+
+/* the widget is usually the ONLY thing on this page, and it lands after the
+   code as often as before it. fields==0 means the old retry path was taken and
+   "try again" just re-rendered the same card without ever clicking the box. */
+if (s.turnstile && !s.token && ts < 20) {
+ts++;
+suLog("challenge is up — clicking the checkbox (" + ts + ")" + (s.fields ? "" : " · widget-only card"));
+const solved = await suSolveChallenge(ven);
+if (!solved) suLog("challenge still unsolved", "w");
+await sleep(1200);
+continue;
+}
+if (s.token && !s.fields && nudges < 8) {
+nudges++;
+suLog("challenge looks solved — nudging the page (" + nudges + "/8)", "w");
+await suClickText(ven, /verify|continue|try again|retry/i);
+await sleep(2500);
+continue;
+}
+
 if (manual) {
 if (s.hasEmail && s.emailVal !== alias && refilled < 6) { refilled++; if (await suFill(ven, EMAIL_SEL, alias)) suLog("refilled the alias after a reset", "w"); }
 if (s.hasPw && s.pwEmpty) { if (await suFill(ven, "input[type=password]", genPass())) suLog("refilled a password", "w"); }
