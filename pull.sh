@@ -1,10 +1,15 @@
 #!/usr/bin/env bash
-# pull.sh — sync this codespace to origin/main and restart the server.
-# Workflow: commit in the GitHub web editor, then run ./pull.sh from the repo.
+# pull.sh — sync this codespace to origin/main, repair a pasted shell wrapper,
+# and restart the server. Workflow: commit in the GitHub web editor, then run
+# ./pull.sh from the repo.
 set -uo pipefail
 
 REPO=/workspaces/mail-liked
 LOG="$REPO/server.log"
+MARK_SERVER=JS_EOF
+MARK_INDEX=HTML_EOF
+MARK_SELF=PULL_EOF
+FIXED=""
 
 cd "$REPO" || { echo "FAIL no repo at $REPO"; exit 1; }
 
@@ -23,6 +28,64 @@ if ! git reset --hard origin/main; then
   echo "FAIL could not reset to origin/main"; exit 1
 fi
 echo "synced to $(git rev-parse --short origin/main)"
+
+# --- sanitise: a paste into the web editor can carry its own shell wrapper ---
+# The signature is a `cd /…` or `cat > file <<'MARK'` line at the top plus the
+# bare MARK line and leftover shell text at the bottom; node parses neither.
+# Detection is signature-first and the MARK has to sit in the last 40 lines, so
+# a healthy file is never touched. Repairs are pushed back so origin/main stays
+# clean and the next pull has nothing to fix.
+wrapped() {
+  local first
+  [ -f "$1" ] || return 1
+  first=$(grep -m1 -v '^[[:space:]]*$' "$1" 2>/dev/null || true)
+  echo "$first" | grep -qE '^(cd /|cat > )'
+}
+mark_line() { grep -nx "$1" "$2" 2>/dev/null | tail -1 | cut -d: -f1; }
+strip_wrapper() {
+  node -e '
+const fs = require("fs");
+const f = process.argv[1], mark = process.argv[2];
+let s = fs.readFileSync(f, "utf8").split("\n");
+const cut = s.findIndex(l => l.trim() === mark);
+if (cut >= 0) s = s.slice(0, cut);
+while (s.length && (/^cd \//.test(s[0].trim()) || /^cat > /.test(s[0].trim()))) s.shift();
+while (s.length && s[0].trim() === "") s.shift();
+fs.writeFileSync(f, s.join("\n").replace(/\s*$/, "") + "\n");
+' "$1" "$2"
+}
+clean_file() {
+  local f="$1" mark="$2" total line
+  [ -f "$f" ] || return 0
+  total=$(wc -l < "$f")
+  line=$(mark_line "$mark" "$f" || true)
+  if wrapped "$f"; then :
+  elif [ -n "${line:-}" ] && [ $((total - line)) -le 40 ]; then :
+  else return 0; fi
+  strip_wrapper "$f" "$mark"
+  FIXED="$FIXED $f"
+}
+clean_file server.mjs "$MARK_SERVER"
+clean_file index.html "$MARK_INDEX"
+
+if [ -n "$FIXED" ]; then
+  echo "  fixed  shell wrapper stripped from:$FIXED"
+  if git -c user.email=fix@local -c user.name=fix commit -qam "pull.sh: strip a pasted shell wrapper" >/dev/null 2>&1 \
+     && git push -q origin main >/dev/null 2>&1; then
+    echo "  pushed the repair to origin/main"
+  else
+    echo "  note   repair is local only — push it, or the next pull re-breaks it"
+  fi
+fi
+
+# a server.mjs that still will not parse has nothing worth starting
+if ! node --check server.mjs >/dev/null 2>/tmp/lf-check; then
+  echo "FAIL server.mjs still will not parse after the strip"
+  sed -n '1,6p' server.mjs; echo "…"; tail -6 server.mjs
+  sed -n '1,6p' /tmp/lf-check
+  exit 1
+fi
+head -1 index.html | grep -qE '^(<!--|<!DOCTYPE)' || echo "  WARN index.html does not start with a comment or doctype"
 
 # --- verification: warn only, never block ---
 echo "== verifying =="
@@ -199,4 +262,17 @@ if [ "$up" = 1 ]; then
 else
   echo "FAIL server did not answer"; echo "--- log ---"; tail -30 "$LOG"
   exit 1
+fi
+
+# --- self-heal: pull.sh is reset from origin on every run, so a wrapped copy at
+# origin never clears itself. rewrite it, push it, and say so. last thing in the
+# file, so nothing below still has to be parsed out of a file being rewritten. ---
+if wrapped "$0"; then
+  strip_wrapper "$0" "$MARK_SELF"
+  if git -c user.email=fix@local -c user.name=fix commit -qam "pull.sh: strip its own pasted wrapper" >/dev/null 2>&1 \
+     && git push -q origin main >/dev/null 2>&1; then
+    echo "fixed  pull.sh itself was wrapped — cleaned and pushed"
+  else
+    echo "WARN pull.sh itself was wrapped — cleaned locally, push failed; run ./pull.sh again"
+  fi
 fi
