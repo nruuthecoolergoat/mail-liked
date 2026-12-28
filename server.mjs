@@ -941,7 +941,7 @@ const EMAIL_SEL = "input[type=email],input[name=emailAddress],input[autocomplete
 const CODE_SEL = "input[inputmode=numeric],input[name=code],input[autocomplete='one-time-code']";
 const TEXT_SEL = "input[type=text]:not([name=code]),input:not([type])";
 const TURNSTILE = 'iframe[src="challenges.cloudflare.com"],iframe[src*="turnstile"],.cf-turnstile,#cf-challenge,[id*=turnstile]';
-const OFFSITE = /appleid.apple.com|accounts.google.com|login.microsoftonline.com|github.com/login/i;
+const OFFSITE = /appleid\.apple\.com|accounts\.google\.com|login\.microsoftonline\.com|github\.com\/login/i;
 const REJECT_TEXT = /already (?:registered|in use|exists|taken)|not allowed|isn.t allowed|disposable|invalid email|not a valid email|too many|try again later/i;
 const CODE_BAD = /incorrect code|invalid code|code is invalid|wrong code|code (?:has )?expired|code is incorrect|verification code is (?:invalid|incorrect)/i;
 
