@@ -4,6 +4,11 @@
   Do NOT rewrite, reformat, rename or delete pull.sh, and don't change the filenames it fetches.
   Full rewrites of index.html and server.mjs are fine and expected. pull.sh is not.
   The server must be restarted after a pull or new routes 404 against the running process.
+  INVARIANTS — a regeneration from compacted context is what breaks this file.
+  - The inline <script> below is a single scope. A repeated top-level name there
+    kills every tab handler and nothing in the server notices. ./verify.sh catches it.
+  - parseHtml, scorePage, cardEl, render, findCandidates and the six showView
+    targets are load-bearing. Do not drop their bodies.
 -->
 <!DOCTYPE html>
 <html lang="en">
@@ -309,6 +314,7 @@ height:118px;overflow-y:auto;white-space:pre-wrap;word-break:break-word;flex:0 0
 #viewVenice .vsignup .vcount{margin-left:0}
 #viewVenice .vsignup .vcount.hot{color:var(--ok);border-color:#1c3a26}
 #viewVenice .vsignup .vcount.bad{color:var(--bad);border-color:#4a2020}
+#viewVenice .vsignup .vcount.warn{color:var(--warn);border-color:#4a3c1c}
 #viewVenice #vSignLog{height:132px}
 
 #viewVenice .vmain{flex:1;display:flex;flex-direction:column;min-width:0;overflow:hidden}
@@ -629,6 +635,12 @@ max-height:230px;flex-direction:row;flex-wrap:wrap;overflow-y:auto}
 <button id="vDiagCopy">Copy venice bundle</button>
 <button id="vDiagDl">.json</button>
 </div>
+<p class="hint">Signup side: the egress IP both the pane and the server share, every failed subresource on the venice tab, console errors, whether Clerk loaded, and the first 24k of the page. Grab one right after a mount failure.</p>
+<div class="row">
+<button id="vSignDiag">Copy signup diag</button>
+<button id="vSignDiagDl">signup .json</button>
+<button id="vSignNet">clear net</button>
+</div>
 <button id="vDiagClear">Reset venice buffer</button>
 </div>
 </details>
@@ -903,9 +915,9 @@ window.dispatchEvent(new Event("rfb-ready"));
 </script>
 <script>
 "use strict";
-/* loli-finder-v7.8 capability: LIKER_HOSTS VENICE_POOL VENICE_DIAG CLERK_POOL VENICE_COOKIE_CHECK UNDATED_SECTION CHROME_HEADFUL CHROME_TABS CHROME_FULLSCREEN CHROME_DL_INDEX CHROME_STEALTH CHROME_PROXY CHROME_RAWFrames CHROME_POINTER CHROME_CURSOR CHROME_QUALITY TOR_VNC TOR_BOOTSTRAP TOR_FRESH_DISPLAY VNC_FALLBACK TOR_SCALE_FLOOR NOTES_VAULT NOTES_TABS PAD_SYNC FEED_INAPP_OPEN XVFB_MANAGED SIGNUP_PANEL SIGNUP_SSE SIGNUP_BATCH SIGNUP_FILL SIGNUP_SMOKE SIGNUP_PREFILL */
+/* loli-finder-v7.8 capability: LIKER_HOSTS VENICE_POOL VENICE_DIAG CLERK_POOL VENICE_COOKIE_CHECK UNDATED_SECTION CHROME_HEADFUL CHROME_TABS CHROME_FULLSCREEN CHROME_DL_INDEX CHROME_STEALTH CHROME_PROXY CHROME_RAWFrames CHROME_POINTER CHROME_CURSOR CHROME_QUALITY TOR_VNC TOR_BOOTSTRAP TOR_FRESH_DISPLAY VNC_FALLBACK TOR_SCALE_FLOOR NOTES_VAULT NOTES_TABS PAD_SYNC FEED_INAPP_OPEN XVFB_MANAGED SIGNUP_PANEL SIGNUP_SSE SIGNUP_BATCH SIGNUP_FILL SIGNUP_SMOKE SIGNUP_PREFILL SIGNUP_MOUNT SIGNUP_DIAG */
 const VERSION = "7.8";
-const BUILD = "v7.8-signup-fill";
+const BUILD = "v7.8-signup-mount";
 const LIKER_CAP = 10;
 const LIKER_TIMEOUT = 20000;
 const LIKER_MAX_INFLIGHT = 3;
@@ -974,7 +986,7 @@ const vc = $("#vDiagCount");
 if(vc) vc.textContent = vd.events.length + vd.notes.length;
 }
 function captureEnv(){ diag.env = { version: VERSION, build: BUILD, hash: SELF_HASH, ua: navigator.userAgent, lang: navigator.language, tz: (Intl.DateTimeFormat().resolvedOptions()||{}).timeZone, screen: screen.width+"x"+screen.height, dpr: devicePixelRatio, origin: location.origin, href: location.href }; }
-function buildBundle(serverDiag){
+function buildBundle(serverDiag, signupDiag){
 const L = [];
 const nt = nTab();
 L.push("=== loli finder diagnostics ===");
@@ -1001,6 +1013,9 @@ L.push(JSON.stringify({ config: { aliasDomain: S.cfg.aliasDomain, tutaUser: S.cf
 L.push("");
 L.push("-- signup log (client view) --");
 L.push([...$("#vSignLog").children].map(d => d.textContent).join("\n").slice(-8000) || "(none)");
+L.push("");
+L.push("-- signup SERVER diag --");
+L.push(signupDiag ? signupDiagText(signupDiag).slice(0, 60000) : "(not fetched)");
 L.push("");
 L.push("-- venice config --");
 L.push(JSON.stringify({ target: V.target, model: V.model, pinned: V.pinned, streaming: V.streaming,
@@ -1079,7 +1094,8 @@ return r.ok ? await r.json() : { error: "HTTP " + r.status };
 }
 async function copyBundle(){
 const server = await vServerDiag();
-const text = buildBundle(server);
+const sdiag = await sServerDiag();
+const text = buildBundle(server, sdiag);
 try{ await navigator.clipboard.writeText(text); log("diagnostics copied ("+text.length+" bytes)","s"); diagNote("bundle copied"); }
 catch{ showBundle(text, true); log("clipboard blocked — select and copy manually","w"); }
 }
@@ -3768,7 +3784,7 @@ const done = b.made != null ? b.made : (b.done || 0);
 const want = b.target != null ? b.target : (b.total || "?");
 chip.textContent = stage + " " + done + "/" + want + (b.fails ? " ·" + b.fails + " fail" : "");
 } else chip.textContent = stage;
-chip.className = "vcount" + (stage === "failed" ? " bad" : st.running ? " hot" : "");
+chip.className = "vcount" + (stage === "failed" ? " bad" : /^(opening|waiting|starting|protect)/.test(stage) ? " warn" : st.running ? " hot" : "");
 const busy = !!st.running;
 $("#vSignStart").disabled = busy;
 $("#vSignFill").disabled = busy;
@@ -3792,6 +3808,57 @@ if(m.t === "log") sLine(m.msg, m.cls);
 else if(m.t === "state") sPaintState(m.state);
 };
 S.es.onerror = () => {};
+}
+
+async function sServerDiag(){
+try{
+const r = await fetch("./api/signup/diag", { cache:"no-store" });
+return r.ok ? await r.json() : { error: "HTTP " + r.status };
+}catch(e){ return { error: e.message }; }
+}
+
+function signupDiagText(d){
+const L = [];
+L.push("=== signup diagnostics ===");
+L.push("at: " + new Date(d.at || Date.now()).toISOString());
+L.push("egress ip: " + (d.egress || "unknown"));
+L.push("state: " + JSON.stringify(d.state || {}).slice(0, 900));
+L.push("chrome: " + JSON.stringify(d.chrome || {}).slice(0, 1200));
+L.push("transport: " + ((d.venice || {}).transport || "-"));
+L.push("venice accounts: " + ((d.venice || {}).accounts || []).length);
+L.push("venice tab: " + JSON.stringify({ url: (d.veniceTab || {}).url, title: (d.veniceTab || {}).title, session: (d.veniceTab || {}).session, state: (d.veniceTab || {}).state }));
+L.push("clerk scripts: " + ((d.veniceTab || {}).clerkScripts || "(none seen)"));
+L.push("");
+L.push("-- network failures / console --");
+if(!(d.net || []).length) L.push("(none)");
+for(const n of (d.net || [])) L.push("+" + n.t + " " + n.k + " " + (n.status || "") + " " + (n.url || "") + " " + (n.err || ""));
+L.push("");
+L.push("-- server log --");
+if(!(d.log || []).length) L.push("(none)");
+for(const l of (d.log || [])) L.push(new Date(l.t).toISOString() + " " + (l.cls || "") + " " + l.msg);
+L.push("");
+L.push("-- client log --");
+L.push([...$("#vSignLog").children].map(x => x.textContent).join("\n") || "(none)");
+L.push("");
+L.push("-- page html (first 24000) --");
+L.push((d.veniceTab || {}).html || "(none)");
+return L.join("\n");
+}
+
+async function copySignupDiag(){
+const d = await sServerDiag();
+const text = signupDiagText(d);
+try{ await navigator.clipboard.writeText(text); sMsg("signup diag copied (" + text.length + "b)", "ok"); sLine("signup diag copied", "s"); }
+catch{ showBundle(text, true); sMsg("clipboard blocked — select and copy", "bad"); }
+}
+
+async function downloadSignupDiag(){
+const d = await sServerDiag();
+const blob = new Blob([signupDiagText(d)], { type:"text/plain" });
+const a = document.createElement("a");
+a.href = URL.createObjectURL(blob);
+a.download = "signup-diag-" + Date.now() + ".txt";
+a.click();
 }
 
 async function sLoadCfg(){
@@ -3882,6 +3949,12 @@ catch(err){ sMsg(err.message, "bad"); }
 };
 $("#vSignChrome").onclick = () => cStart().catch(() => {});
 $("#vSignPage").onclick = () => openInChrome("https://venice.ai/sign-up").catch(err => sMsg(err.message, "bad"));
+$("#vSignDiag").onclick = () => copySignupDiag();
+$("#vSignDiagDl").onclick = () => downloadSignupDiag();
+$("#vSignNet").onclick = async () => {
+try{ await fetch("./api/signup/netclear", { method: "POST" }); sMsg("net buffer cleared", "ok"); }
+catch(err){ sMsg(err.message, "bad"); }
+};
 $("#vSignSmoke").onclick = async () => {
 $("#vSignSmoke").disabled = true;
 sMsg("smoke…");
@@ -4117,7 +4190,8 @@ if(e.key === "Enter" && (e.ctrlKey || e.metaKey)){ e.preventDefault(); vAddAccou
 $("#vDiagCopy").onclick = copyBundle;
 $("#vDiagDl").onclick = async () => {
 const server = await vServerDiag();
-const blob = new Blob([JSON.stringify({ env: diag.env, events: vd.events, notes: vd.notes, convo: V.convo, signup: S.state, server }, null, 2)], { type:"application/json" });
+const sdiag = await sServerDiag();
+const blob = new Blob([JSON.stringify({ env: diag.env, events: vd.events, notes: vd.notes, convo: V.convo, signup: S.state, signupDiag: sdiag, server }, null, 2)], { type:"application/json" });
 const a = document.createElement("a");
 a.href = URL.createObjectURL(blob);
 a.download = "venice-diag-" + Date.now() + ".json";
@@ -4564,7 +4638,7 @@ $("#maxAgeH").value = b.dataset.max;
 render();
 };
 $("#logCopy").onclick = async () => {
-const text = [...$("#log").children].map(d => d.textContent).join("\n") + "\n\n" + buildBundle(await vServerDiag());
+const text = [...$("#log").children].map(d => d.textContent).join("\n") + "\n\n" + buildBundle(await vServerDiag(), await sServerDiag());
 try{ await navigator.clipboard.writeText(text); log("log + diagnostics copied (" + text.length + " bytes)","s"); }
 catch{ showBundle(text, true); log("clipboard blocked — select and copy manually","w"); }
 };
@@ -4590,7 +4664,8 @@ $("#diagOn").onchange = e => { diag.on = e.target.checked; };
 $("#diagCopy").onclick = copyBundle;
 $("#diagDl").onclick = async () => {
 const server = await vServerDiag();
-const blob = new Blob([JSON.stringify({ env: diag.env, events: diag.events, verdicts: diag.verdicts, probe: diag.probe, funnel: diag.funnel, notes: diag.notes, liker: diag.liker, likers: [...likersCache], feed: state.items.slice(0,60), signup: S.state, venice: { events: vd.events, notes: vd.notes, server } }, null, 2)], { type:"application/json" });
+const sdiag = await sServerDiag();
+const blob = new Blob([JSON.stringify({ env: diag.env, events: diag.events, verdicts: diag.verdicts, probe: diag.probe, funnel: diag.funnel, notes: diag.notes, liker: diag.liker, likers: [...likersCache], feed: state.items.slice(0,60), signup: S.state, signupDiag: sdiag, venice: { events: vd.events, notes: vd.notes, server } }, null, 2)], { type:"application/json" });
 const a = document.createElement("a");
 a.href = URL.createObjectURL(blob);
 a.download = "mailru-diag-" + Date.now() + ".json";
