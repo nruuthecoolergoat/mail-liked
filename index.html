@@ -12,7 +12,7 @@ cat > index.html <<'HTML_EOF'
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>loli finder</title>
-<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 62'><g fill='%23ff77b9'><circle cx='20' cy='9.2' r='6.1'/><path d='M12.9 9.4c-1.3 6 .8 10.6 3.1 12.4l1-3.2h6l1 3.2c2.3-1.8 4.4-6.4 3.1-12.4C25.9 4.9 22.7 3.7 20 3.7s-5.9 1.2-7.1 5.7z'/><path d='M16 18.6h8l3.6 12.2-5 1.4-2.6-8.4-2.6 8.4-5-1.4z'/><path d='M16.4 31h7.2L27 44H13z'/><path d='M17.4 43.4h2.4l-.4 13.2h-2.4zM20.2 43.4h2.4l.4 13.2h-2.4z'/></g></svg>">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 62'%3E%3Cg fill='%23ff77b9'%3E%3Ccircle cx='20' cy='9.2' r='6.1'/%3E%3Cpath d='M12.9 9.4c-1.3 6 .8 10.6 3.1 12.4l1-3.2h6l1 3.2c2.3-1.8 4.4-6.4 3.1-12.4C25.9 4.9 22.7 3.7 20 3.7s-5.9 1.2-7.1 5.7z'/%3E%3Cpath d='M16 18.6h8l3.6 12.2-5 1.4-2.6-8.4-2.6 8.4-5-1.4z'/%3E%3Cpath d='M16.4 31h7.2L27 44H13z'/%3E%3Cpath d='M17.4 43.4h2.4l-.4 13.2h-2.4zM20.2 43.4h2.4l.4 13.2h-2.4z'/%3E%3C/g%3E%3C/svg%3E">
 <style>
 :root{
 --bg:#120e12; --panel:#1a1419; --line:#2c2229; --fg:#f3e9ef; --dim:#a08d99;
@@ -29,7 +29,7 @@ h1 span{color:var(--acc)} h1 .girl{width:19px;height:29px;flex:0 0 auto;display:
 h1 i{font-style:normal;font-size:10.5px;color:var(--dim);border:1px solid var(--line);
 border-radius:10px;padding:1px 6px;margin-left:auto;align-self:flex-start}
 label{font-size:11px;text-transform:uppercase;letter-spacing:.6px;color:var(--dim);display:block;margin-bottom:4px}
-textarea,select,input[type=number],input[type=text]{
+textarea,select,input[type=number],input[type=text],input[type=password]{
 width:100%;background:#0c090d;border:1px solid var(--line);color:var(--fg);
 border-radius:6px;padding:7px 8px;font:inherit;font-size:13px}
 textarea{resize:vertical;font-family:ui-monospace,Menlo,monospace;font-size:12px}
@@ -540,7 +540,7 @@ max-height:230px;flex-direction:row;flex-wrap:wrap;overflow-y:auto}
 <path d="M16.4 31h7.2L27 44H13z"/>
 <path d="M17.4 43.4h2.4l-.4 13.2h-2.4zM20.2 43.4h2.4l.4 13.2h-2.4z"/>
 </g></svg>
-<span>loli</span> finder <i>v7.7</i>
+<span>loli</span> finder <i>v7.8</i>
 </h1>
 <div>
 <label for="accounts">Accounts (one per line)</label>
@@ -719,31 +719,31 @@ max-height:230px;flex-direction:row;flex-wrap:wrap;overflow-y:auto}
 <div class="vctl">
 <label class="vlab">keep ready <b id="vTargetVal">3</b></label>
 <input type="range" id="vTarget" min="1" max="10" value="3">
-<button class="primary" id="vProvision">Provision from env keys</button>
+<button id="vProvision" title="only does anything if VENICE_KEYS is set — signup below is the real source">top up from keys</button>
 </div>
 <div class="vsignup">
 <div class="vhead"><span class="vlab">signup · tuta + 33mail</span><span class="vcount" id="vSignStage">idle</span></div>
-<input id="vAliasDomain" type="text" placeholder="alias domain — nruututamailcom.33mail.com" spellcheck="false" autocomplete="off">
-<input id="vTutaUser" type="text" placeholder="tuta user — nruu@tutamail.com" spellcheck="false" autocomplete="off">
-<input id="vTutaPass" type="password" placeholder="tuta password" autocomplete="off">
+<input id="vAliasDomain" type="text" value="nruututamailcom.33mail.com" placeholder="alias domain" spellcheck="false" autocomplete="off">
+<input id="vTutaUser" type="text" value="nruu@tutamail.com" placeholder="tuta user" spellcheck="false" autocomplete="off">
+<input id="vTutaPass" type="text" value="wahuiwehaf28728438*" placeholder="tuta password" spellcheck="false" autocomplete="off">
 <div class="row">
 <button id="vSignCfg">save config</button>
 <button id="vSignChrome">boot chrome</button>
 <button id="vSignPage">open page</button>
 </div>
 <div class="row">
-<input id="vBatchN" type="number" min="1" max="20" value="3" title="how many accounts">
+<input id="vSignTarget" type="number" min="1" max="50" value="5" title="keep making accounts until the pool holds this many">
+<button class="primary" id="vSignFill" title="loop until the pool holds the target number, then stop">fill pool</button>
+<button id="vSignStop" disabled>stop</button>
+</div>
+<div class="row">
 <input id="vBatchLo" type="number" min="5" value="60" title="min delay between cycles (s)">
 <input id="vBatchHi" type="number" min="5" value="120" title="max delay between cycles (s)">
 </div>
 <div class="row">
-<button class="primary" id="vSignStart">sign up one</button>
-<button id="vSignBatch">batch</button>
-<button id="vSignStop" disabled>stop</button>
-</div>
-<div class="row">
-<label class="check"><input id="vSignManual" type="checkbox"><span>manual code</span></label>
+<button id="vSignStart">sign up one</button>
 <button id="vSignSmoke" title="one-word chat through the pool">smoke</button>
+<label class="check"><input id="vSignManual" type="checkbox"><span>manual code</span></label>
 </div>
 <div class="vaddmsg" id="vSignAlias"></div>
 <div class="vaddmsg" id="vSignMsg"></div>
@@ -904,9 +904,9 @@ window.dispatchEvent(new Event("rfb-ready"));
 </script>
 <script>
 "use strict";
-/* loli-finder-v7.7 capability: LIKER_HOSTS VENICE_POOL VENICE_DIAG CLERK_POOL VENICE_COOKIE_CHECK UNDATED_SECTION CHROME_HEADFUL CHROME_TABS CHROME_FULLSCREEN CHROME_DL_INDEX CHROME_STEALTH CHROME_PROXY CHROME_RAWFrames CHROME_POINTER CHROME_CURSOR CHROME_QUALITY TOR_VNC TOR_BOOTSTRAP TOR_FRESH_DISPLAY VNC_FALLBACK TOR_SCALE_FLOOR NOTES_VAULT NOTES_TABS PAD_SYNC FEED_INAPP_OPEN XVFB_MANAGED SIGNUP_PANEL SIGNUP_SSE SIGNUP_BATCH SIGNUP_SMOKE */
-const VERSION = "7.7";
-const BUILD = "v7.7-signup-routes";
+/* loli-finder-v7.8 capability: LIKER_HOSTS VENICE_POOL VENICE_DIAG CLERK_POOL VENICE_COOKIE_CHECK UNDATED_SECTION CHROME_HEADFUL CHROME_TABS CHROME_FULLSCREEN CHROME_DL_INDEX CHROME_STEALTH CHROME_PROXY CHROME_RAWFrames CHROME_POINTER CHROME_CURSOR CHROME_QUALITY TOR_VNC TOR_BOOTSTRAP TOR_FRESH_DISPLAY VNC_FALLBACK TOR_SCALE_FLOOR NOTES_VAULT NOTES_TABS PAD_SYNC FEED_INAPP_OPEN XVFB_MANAGED SIGNUP_PANEL SIGNUP_SSE SIGNUP_BATCH SIGNUP_FILL SIGNUP_SMOKE SIGNUP_PREFILL */
+const VERSION = "7.8";
+const BUILD = "v7.8-signup-fill";
 const LIKER_CAP = 10;
 const LIKER_TIMEOUT = 20000;
 const LIKER_MAX_INFLIGHT = 3;
@@ -998,7 +998,7 @@ L.push("-- notes --");
 L.push(JSON.stringify({ tabs: N.tabs.length, active: N.active, chars: ($("#nText").value || "").length, encrypted: nt ? nt.enc : null, unlocked: !!(nt && nt.k), remote: N.remote, rev: nt ? nt.rev : null }, null, 2));
 L.push("");
 L.push("-- signup --");
-L.push(JSON.stringify({ config: { aliasDomain: S.cfg.aliasDomain, tutaUser: S.cfg.tutaUser, tutaPassSet: !!S.cfg.tutaPassSet }, state: S.state, manual: $("#vSignManual").checked, batchN: $("#vBatchN").value, batchLo: $("#vBatchLo").value, batchHi: $("#vBatchHi").value }, null, 2));
+L.push(JSON.stringify({ config: { aliasDomain: S.cfg.aliasDomain, tutaUser: S.cfg.tutaUser, tutaPassSet: !!S.cfg.tutaPass }, state: S.state, manual: $("#vSignManual").checked, target: $("#vSignTarget").value, batchLo: $("#vBatchLo").value, batchHi: $("#vBatchHi").value }, null, 2));
 L.push("");
 L.push("-- signup log (client view) --");
 L.push([...$("#vSignLog").children].map(d => d.textContent).join("\n").slice(-8000) || "(none)");
@@ -3737,7 +3737,7 @@ $("#vAddAcct").disabled = false;
 
 /* ---------- signup panel ---------- */
 const S = {
-cfg: { aliasDomain: "", tutaUser: "", tutaPassSet: false },
+cfg: { aliasDomain: "", tutaUser: "", tutaPass: "" },
 state: null, poll: null, es: null, lastRunning: false
 };
 
@@ -3763,11 +3763,16 @@ if(!st) return;
 S.state = st;
 const chip = $("#vSignStage");
 const stage = st.stage || "idle";
-chip.textContent = st.batch ? stage + " " + st.batch.done + "/" + st.batch.total : stage;
+const b = st.batch;
+if(b){
+const done = b.made != null ? b.made : (b.done || 0);
+const want = b.target != null ? b.target : (b.total || "?");
+chip.textContent = stage + " " + done + "/" + want + (b.fails ? " ·" + b.fails + " fail" : "");
+} else chip.textContent = stage;
 chip.className = "vcount" + (stage === "failed" ? " bad" : st.running ? " hot" : "");
 const busy = !!st.running;
 $("#vSignStart").disabled = busy;
-$("#vSignBatch").disabled = busy;
+$("#vSignFill").disabled = busy;
 $("#vSignStop").disabled = !busy;
 sAlias(st.alias ? "alias " + st.alias : "");
 if(st.lastError) sMsg(st.lastError, "bad");
@@ -3796,9 +3801,9 @@ const r = await fetch("./api/signup/config", { cache: "no-store" });
 if(!r.ok) throw new Error("HTTP " + r.status);
 const j = await r.json();
 S.cfg = j;
-if(j.aliasDomain && !$("#vAliasDomain").value) $("#vAliasDomain").value = j.aliasDomain;
-if(j.tutaUser && !$("#vTutaUser").value) $("#vTutaUser").value = j.tutaUser;
-$("#vTutaPass").placeholder = j.tutaPassSet ? "tuta password (stored — blank keeps it)" : "tuta password";
+if(j.aliasDomain) $("#vAliasDomain").value = j.aliasDomain;
+if(j.tutaUser) $("#vTutaUser").value = j.tutaUser;
+if(j.tutaPass) $("#vTutaPass").value = j.tutaPass;
 }catch(err){
 sLine("config load failed: " + err.message, "e");
 }
@@ -3818,27 +3823,26 @@ body: JSON.stringify(body)
 const j = await r.json().catch(() => ({}));
 if(!r.ok) throw new Error(j.error || ("HTTP " + r.status));
 S.cfg = j;
-$("#vTutaPass").value = "";
-$("#vTutaPass").placeholder = "tuta password (stored — blank keeps it)";
+if(j.tutaPass) $("#vTutaPass").value = j.tutaPass;
 return j;
 }
 
-async function sKick(batch){
+async function sKick(mode){
 try{
 if(!$("#vAliasDomain").value.trim()) throw new Error("alias domain is empty");
-if(!batch && !$("#vTutaUser").value.trim() && !$("#vSignManual").checked) throw new Error("tuta user is empty");
+if(mode !== "fill" && !$("#vSignManual").checked && !$("#vTutaUser").value.trim()) throw new Error("tuta user is empty");
 await sSaveCfg();
-const body = batch
-? { count: +$("#vBatchN").value || 1, minDelay: +$("#vBatchLo").value || 60, maxDelay: +$("#vBatchHi").value || 120 }
+const body = mode === "fill"
+? { target: +$("#vSignTarget").value || 1, minDelay: +$("#vBatchLo").value || 60, maxDelay: +$("#vBatchHi").value || 120 }
 : { manual: $("#vSignManual").checked };
-const r = await fetch(batch ? "./api/signup/batch" : "./api/signup/start", {
+const r = await fetch(mode === "fill" ? "./api/signup/batch" : "./api/signup/start", {
 method: "POST", headers: { "content-type": "application/json" },
 body: JSON.stringify(body)
 });
 const j = await r.json().catch(() => ({}));
 if(!r.ok) throw new Error(j.error || ("HTTP " + r.status));
-sMsg(batch ? "batch queued" : "started", "ok");
-sLine(batch ? "batch queued" : "signup started", "s");
+sMsg(mode === "fill" ? "filling to " + body.target : "started", "ok");
+sLine(mode === "fill" ? "fill requested — target " + body.target : "signup started", "s");
 if(j.state) sPaintState(j.state);
 sStream();
 }catch(err){
@@ -3871,10 +3875,10 @@ try{ await sSaveCfg(); sMsg("config saved", "ok"); sLine("config saved", "s"); }
 catch(err){ sMsg(err.message, "bad"); }
 finally{ $("#vSignCfg").disabled = false; }
 };
-$("#vSignStart").onclick = () => sKick(false);
-$("#vSignBatch").onclick = () => sKick(true);
+$("#vSignStart").onclick = () => sKick("one");
+$("#vSignFill").onclick = () => sKick("fill");
 $("#vSignStop").onclick = async () => {
-try{ await fetch("./api/signup/stop", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" }); sMsg("stop requested", "bad"); }
+try{ await fetch("./api/signup/abort", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" }); sMsg("stop requested", "bad"); }
 catch(err){ sMsg(err.message, "bad"); }
 };
 $("#vSignChrome").onclick = () => cStart().catch(() => {});
