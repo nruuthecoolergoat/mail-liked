@@ -24,7 +24,7 @@ import { fileURLToPath } from "node:url";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 8787);
-const BUILD_ID = "v7.9-signup-reset";
+const BUILD_ID = "v7.10-challenge";
 const DATA = path.join(HERE, ".data");
 const DL = path.join(DATA, "downloads");
 const PADS = path.join(DATA, "pads");
@@ -994,7 +994,7 @@ const TUTA_HOSTS = ["https://app.tuta.com/", "https://app.tutanota.com/", "https
 const EMAIL_SEL = "input[type=email],input[name=emailAddress],input[autocomplete=email]";
 const CODE_SEL = "input[inputmode=numeric],input[name=code],input[autocomplete='one-time-code']";
 const TEXT_SEL = "input[type=text]:not([name=code]),input:not([type])";
-const TURNSTILE = 'iframe[src="challenges.cloudflare.com"],iframe[src*="turnstile"],.cf-turnstile,#cf-challenge,[id*=turnstile]';
+const TURNSTILE = 'iframe,[class*="turnstile"],[id*="turnstile"],[class*="protect"],[data-clerk-protect],[role="checkbox"],input[type="checkbox"]';
 const OFFSITE = /appleid\.apple\.com|accounts\.google\.com|login\.microsoftonline\.com|github\.com\/login/i;
 const REJECT_TEXT = /already (?:registered|in use|exists|taken)|not allowed|isn.t allowed|disposable|invalid email|not a valid email|too many|try again later/i;
 const CODE_BAD = /incorrect code|invalid code|code is invalid|wrong code|code (?:has )?expired|code is incorrect|verification code is (?:invalid|incorrect)/i;
@@ -1440,23 +1440,60 @@ return bad.length;
 /* the cloudflare checkbox is a cross-origin iframe. a real click at its
    coordinates reaches it, but the click alone proves nothing — the widget writes
    a token into a hidden input when it passes. click, then look for that token. */
+/* find the challenge by geometry. visible iframes first, then checkbox roles,
+   then anything named after the widget. scroll it into view before measuring —
+   the pane can be 330px tall and the card is taller, so an unscrolled rect is
+   off-screen and a click at that y lands on nothing. */
+async function suFindChallenge(sid) {
+return await suEval(sid, `
+const vis = e => {
+  if (!e) return false;
+  const r = e.getBoundingClientRect();
+  const c = getComputedStyle(e);
+  return r.width > 4 && r.height > 4 && c.visibility !== "hidden" && c.display !== "none" && c.opacity !== "0";
+};
+const cands = [
+  ...document.querySelectorAll("iframe"),
+  ...document.querySelectorAll('[role="checkbox"],input[type="checkbox"]'),
+  ...document.querySelectorAll('[class*="turnstile"],[id*="turnstile"],[class*="protect"],[data-clerk-protect]')
+].filter(vis);
+if (!cands.length) return null;
+const el = cands[0];
+try { el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" }); } catch (e) { try { el.scrollIntoView(); } catch (e2) {} }
+const r = el.getBoundingClientRect();
+const frame = el.tagName === "IFRAME";
+return {
+  tag: el.tagName,
+  cls: String(el.className || "").slice(0, 50),
+  src: String(el.src || "").slice(0, 70),
+  x: Math.round(frame ? r.left + 28 : r.left + r.width / 2),
+  y: Math.round(frame ? r.top + Math.min(34, r.height / 2) : r.top + r.height / 2),
+  w: Math.round(r.width), h: Math.round(r.height),
+  vw: innerWidth, vh: innerHeight, scrollY: Math.round(scrollY), n: cands.length
+};`);
+}
+
+/* a token, the page moving on, or the widget going away all mean it took. the
+   click returning proves nothing. */
+const suChallengePassed = sid => suEval(sid, `
+const tok = document.querySelector('input[name="cf-turnstile-response"],textarea[name="cf-turnstile-response"]');
+if (tok && tok.value && tok.value.length > 10) return true;
+if (!/protect|verify/i.test(location.pathname + location.search)) return true;
+if (/\\bsuccess\\b/i.test(document.body.innerText)) return true;
+const live = [...document.querySelectorAll("iframe")].filter(e => { const r = e.getBoundingClientRect(); return r.width > 4 && r.height > 4; });
+return live.length === 0;`).catch(() => false);
+
 async function suSolveChallenge(sid) {
-for (let i = 0; i < 4; i++) {
-const box = await suEval(sid, `
-const f = document.querySelector(${JSON.stringify(TURNSTILE)});
-if (!f) return null;
-const r = f.getBoundingClientRect();
-if (r.width < 4 || r.height < 4) return null;
-return { x: Math.round(r.left + 28 + i * 4), y: Math.round(r.top + Math.min(32, r.height / 2)), w: Math.round(r.width), h: Math.round(r.height) };`);
-if (!box) { if (i === 0) suLog("no challenge widget found to click", "w"); return false; }
-if (i === 0) suLog("challenge rect " + box.x + "," + box.y + " inside " + box.w + "x" + box.h, "w");
-await suClickAt(sid, box.x, box.y);
-await sleep(2000);
-if (await suEval(sid, "const el = document.querySelector('input[name=\"cf-turnstile-response\"]'); return !!(el && el.value && el.value.length > 10)").catch(() => false)) {
-suLog("challenge solved — token present", "s");
-return true;
+const w = await suFindChallenge(sid);
+if (!w) {
+const f = await suEval(sid, "return document.querySelectorAll('iframe').length").catch(() => "?");
+suLog("no challenge widget to click (iframes=" + f + ")", "w");
+return false;
 }
-}
+suLog("challenge " + w.tag + " " + (w.cls || w.src || "-") + " " + w.w + "x" + w.h + " @" + w.x + "," + w.y + " of " + w.vw + "x" + w.vh + " scrollY=" + w.scrollY + " cands=" + w.n, "w");
+await suClickAt(sid, w.x, w.y);
+await sleep(2200);
+if (await suChallengePassed(sid)) { suLog("challenge passed", "s"); return true; }
 return false;
 }
 
@@ -1527,20 +1564,18 @@ if (!protect) protectAt = 0;
 if (protect) {
 const failed = /Verification didn.t complete/i.test(s.txt);
 
-/* the widget is usually the ONLY thing on this page, and it lands after the
-   code as often as before it. fields==0 means the old retry path was taken and
-   "try again" just re-rendered the same card without ever clicking the box. */
-if (s.turnstile && !s.token && ts < 20) {
+/* the widget is usually the only thing on this card and it lands after the code
+   as often as before it. not gated on a selector, so a bad detection cannot
+   skip it — the finder reports what it saw either way. */
+if (!s.token && ts < 24) {
 ts++;
-suLog("challenge is up — clicking the checkbox (" + ts + ")" + (s.fields ? "" : " · widget-only card"));
-const solved = await suSolveChallenge(ven);
-if (!solved) suLog("challenge still unsolved", "w");
-await sleep(1200);
+await suSolveChallenge(ven);
+await sleep(1100);
 continue;
 }
-if (s.token && !s.fields && nudges < 8) {
+if (s.token && !s.fields && nudges < 10) {
 nudges++;
-suLog("challenge looks solved — nudging the page (" + nudges + "/8)", "w");
+suLog("challenge looks solved — nudging the page (" + nudges + "/10)", "w");
 await suClickText(ven, /verify|continue|try again|retry/i);
 await sleep(2500);
 continue;
@@ -1629,11 +1664,9 @@ continue;
 
 /* the challenge gates the submit: without a token venice takes the form, mails
    a code, then rejects it with "Verification didn't complete" */
-if (s.turnstile && !s.token && !s.code && ts < 16) {
+if (!s.token && !s.code && ts < 24) {
 ts++;
-suLog("challenge is up — clicking the checkbox (" + ts + ")");
-const solved = await suSolveChallenge(ven);
-if (!solved) suLog("challenge still unsolved", "w");
+await suSolveChallenge(ven);
 await sleep(900);
 continue;
 }
@@ -1704,6 +1737,10 @@ suStage("opening signup");
 const venTarget = await newTarget("about:blank");
 const ven = sidOf(venTarget);
 netInstall(venTarget);
+
+/* the stage pane is often ~330px tall and the protect card is taller, so the
+   widget sits below the fold and coordinate clicks miss it. */
+await setViewport(1280, 1000).catch(() => {});
 
 await CH.cdp.send("Page.navigate", { url: SIGNUP_URL }, ven).catch(() => {});
 await suWait(ven, "!!window.Clerk", 15000, "clerk to load").catch(() => false);
