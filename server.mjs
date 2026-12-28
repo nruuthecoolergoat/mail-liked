@@ -24,7 +24,7 @@ import { fileURLToPath } from "node:url";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 8787);
-const BUILD_ID = "v7.11-captcha";
+const BUILD_ID = "v7.13-session";
 const DATA = path.join(HERE, ".data");
 const DL = path.join(DATA, "downloads");
 const PADS = path.join(DATA, "pads");
@@ -1448,19 +1448,26 @@ return bad.length;
    then anything named after the widget. scroll it in, and if the rect is still
    off-screen move the window too — the pane can be 330px tall and the card is
    taller, so an off-screen rect means a click at that y hits nothing. */
+/* find the challenge by geometry. a real checkbox is small; the protect card
+   around it is 400px wide. candidates sort by area so the box wins, and a wide
+   winner is labelled "container" because clicking card text does nothing.
+   scroll it in, and move the window if it is still off-screen. */
 async function suFindChallenge(sid) {
 return await suEval(sid, `
 const vis = e => {
   if (!e) return false;
   const r = e.getBoundingClientRect();
   const c = getComputedStyle(e);
-  return r.width > 4 && r.height > 4 && c.visibility !== "hidden" && c.display !== "none" && c.opacity !== "0";
+  return r.width > 14 && r.height > 14 && c.visibility !== "hidden" && c.display !== "none" && c.opacity !== "0";
 };
 const cands = [
   ...document.querySelectorAll("iframe"),
   ...document.querySelectorAll('[role="checkbox"],input[type="checkbox"]'),
   ...document.querySelectorAll('[class*="turnstile"],[id*="turnstile"],[class*="protect"],[data-clerk-protect]')
-].filter(vis);
+].filter(vis).sort((a, b) => {
+  const ra = a.getBoundingClientRect(), rb = b.getBoundingClientRect();
+  return ra.width * ra.height - rb.width * rb.height;
+});
 if (!cands.length) return null;
 const el = cands[0];
 try { el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" }); } catch (e) { try { el.scrollIntoView(); } catch (e2) {} }
@@ -1471,42 +1478,34 @@ if (r.top < 4 || r.bottom > innerHeight - 4) {
 }
 return {
   tag: el.tagName,
-  cls: String(el.className || "").slice(0, 50),
-  src: String(el.src || "").slice(0, 70),
+  cls: String(el.className || "").slice(0, 40),
   left: Math.round(r.left), top: Math.round(r.top),
   w: Math.round(r.width), h: Math.round(r.height),
-  frame: el.tagName === "IFRAME",
-  vw: innerWidth, vh: innerHeight, scrollY: Math.round(scrollY), n: cands.length
+  wide: r.width > 200,
+  vw: innerWidth, vh: innerHeight, n: cands.length, url: location.href
 };`);
 }
 
-/* a token, the page moving on, or the widget going away all mean it took. the
-   click returning proves nothing. */
-const suChallengePassed = sid => suEval(sid, `
+/* a pass needs evidence: a token, or the page moving off the url the click was
+   fired on. testing the pathname against /protect|verify/ was false on
+   /sign-up, so the old version returned true straight after every click. */
+const suChallengePassed = (sid, before) => suEval(sid, `
 const tok = document.querySelector('input[name="cf-turnstile-response"],textarea[name="cf-turnstile-response"]');
 if (tok && tok.value && tok.value.length > 10) return true;
-if (!/protect|verify/i.test(location.pathname + location.search)) return true;
-if (/\\bsuccess\\b/i.test(document.body.innerText)) return true;
-const live = [...document.querySelectorAll("iframe")].filter(e => { const r = e.getBoundingClientRect(); return r.width > 4 && r.height > 4; });
-return live.length === 0;`).catch(() => false);
+if (location.href !== ${JSON.stringify(before)}) return true;
+if (/verified|success|you.re in|migration/i.test(document.body.innerText)) return true;
+return false;`).catch(() => false);
 
-/* "passed" | "clicked" | "none". the caller decides what none means, because on
-   the plain form there is nothing to click and the form should just be sent,
-   while on the protect card it means the widget has not painted yet. */
 async function suSolveChallenge(sid) {
-/* the client pushes the stage size and it lands back near 330px, which puts the
-   widget under the fold. re-assert a real window before measuring. */
 if (FR.vh < 600 || FR.vw < 900) await setViewport(1280, 1000).catch(() => {});
 const w = await suFindChallenge(sid);
 if (!w) return "none";
-suLog("challenge " + w.tag + " " + (w.cls || w.src || "-") + " " + w.w + "x" + w.h + " @" + w.left + "," + w.top + " of " + w.vw + "x" + w.vh + " scrollY=" + w.scrollY + " cands=" + w.n, "w");
-const spots = w.frame
-  ? [[28, Math.round(w.h / 2)], [24, Math.round(w.h / 2) - 7], [34, Math.round(w.h / 2) + 7]]
-  : [[Math.round(w.w / 2), Math.round(w.h / 2)]];
-for (const [dx, dy] of spots) {
-await suClickAt(sid, w.left + dx, w.top + dy);
-await sleep(1500);
-if (await suChallengePassed(sid)) { suLog("challenge passed", "s"); return "passed"; }
+suLog("challenge " + w.tag + (w.wide ? " (container)" : "") + " " + (w.cls || "-") + " " + w.w + "x" + w.h + " @" + w.left + "," + w.top + " of " + w.vw + "x" + w.vh + " cands=" + w.n, "w");
+const cx = w.left + Math.round(w.w / 2), cy = w.top + Math.round(w.h / 2);
+for (const [dx, dy] of [[0, 0], [3, 0], [0, 4]]) {
+await suClickAt(sid, cx + dx, cy + dy);
+await sleep(1400);
+if (await suChallengePassed(sid, w.url)) { suLog("challenge passed", "s"); return "passed"; }
 }
 return "clicked";
 }
@@ -1518,7 +1517,7 @@ missing (a sessionless form satisfied the old gate and got handed straight back)
 async function suDrive(ven, tuta, baseline, alias, opts) {
 let codeAt = 0, ts = 0, submits = 0, lastSubmit = 0, nameSet = false, lastDump = Date.now();
 let retries = 0, lastRetry = 0, lastPoll = 0, offsite = 0, badCodes = 0, refilled = 0, resends = 0;
-let blankAt = 0, blankTries = 0, protectAt = 0, nudges = 0;
+let blankAt = 0, blankTries = 0, protectAt = 0, nudges = 0, tries = 0;
 let submittedAt = Date.now();
 let manual = !!opts.manual;
 let end = Date.now() + (manual ? 600000 : 420000);
@@ -1526,18 +1525,29 @@ if (manual) suLog("manual mode — clear the check in the pane, the loop keeps w
 
 while (Date.now() < end) {
 if (SU.abort) throw new Error("aborted");
-const s = await suStateOf(ven);
+/* the page navigates exactly when the signup succeeds and an evaluate during
+   that throws a bare "Uncaught". retry rather than dying. */
+let s = null;
+for (let k = 0; k < 4 && !s; k++) {
+try { s = await suStateOf(ven); } catch (e) { await sleep(600); }
+}
+if (!s) { await sleep(900); continue; }
 if (REJECT_TEXT.test(s.txt)) throw new Error("venice says: " + s.txt.slice(0, 200));
 
 /* a session means the signup finished. take the cookie before the protect or
    code branches get another turn at nudging the page. */
+/* a live session is the finish line. retry the grab — the first evaluate can
+   land while the app is still moving to /sign-up-migration. */
 if (s.session && !s.code) {
-const c0 = await suCookie(ven);
+for (let k = 0; k < 8; k++) {
+const c0 = await suCookie(ven).catch(() => null);
 if (c0) {
 const p = await vProbeCookie(c0);
 if (!p.err) { suLog("session is live and exchanges — taking it", "s"); return c0; }
-suLog("session cookie did not exchange (" + p.err + ")", "w");
 }
+await sleep(1200);
+}
+suLog("session is live but the cookie would not exchange", "w");
 }
 
 if (CODE_BAD.test(s.txt) && codeAt) {
@@ -1583,17 +1593,23 @@ const failed = /Verification didn.t complete/i.test(s.txt);
    skip it — the finder reports what it saw either way. */
 /* the widget is usually the only thing on this card and it paints late. keep
    looking, click the moment it exists, and never share the pre-code budget. */
+/* the widget paints late and may never show at all — a managed challenge
+   clears silently. cap the attempts low and let the page move on. */
 if (!s.token) {
+if (tries < 8) {
 const r = await suSolveChallenge(ven);
-if (r === "passed") { await sleep(800); continue; }
-if (r === "clicked") { tries++; await sleep(1000); continue; }
-if (tries > 30) {
-suLog("challenge never accepted after " + tries + " clicks — handing over", "e");
-manual = true;
-end = Date.now() + 600000;
+if (r === "passed") { await sleep(1400); continue; }
+tries++;
+await sleep(1300);
 continue;
 }
-await sleep(1400);
+if (!protectAt) protectAt = Date.now();
+if (Date.now() - protectAt > 10000) {
+suLog("no token after " + tries + " attempt(s) — letting the page settle", "w");
+await sleep(1500);
+continue;
+}
+await sleep(1200);
 continue;
 }
 if (s.token && !s.fields && nudges < 10) {
