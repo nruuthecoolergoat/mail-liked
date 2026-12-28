@@ -1,5 +1,3 @@
-cd /workspaces/mail-liked || exit 1
-cat > server.mjs <<'JS_EOF'
 /*
   AGENT NOTE — read this before editing
   ./pull.sh is how these two files get into the codespace. It is pulled, never hand-edited.
@@ -2255,16 +2253,3 @@ server.listen(PORT, () => {
   console.log("signup alias domain: " + (SU.config.aliasDomain || "unset"));
   console.log("running as root: " + AS_ROOT);
 });
-JS_EOF
-node --check server.mjs && echo "SYNTAX OK" || { echo "STILL BROKEN"; exit 1; }
-git add -A server.mjs
-git -c user.email=fix@local -c user.name=fix commit -q -m "server: no shebang, survives a leading blank line" 2>/dev/null && echo COMMITTED
-git push -q origin main 2>/dev/null && echo PUSHED || echo "PUSH FAILED — local only"
-pkill -f "node server.mjs" 2>/dev/null; sleep 1
-: > server.log
-nohup node server.mjs >> server.log 2>&1 &
-sleep 2
-curl -s -o /dev/null -w 'GET /                 -> %{http_code}\n' http://localhost:8787/
-curl -s -o /dev/null -w 'GET /api/signup/config -> %{http_code}\n' http://localhost:8787/api/signup/config
-curl -s http://localhost:8787/api/signup/config; echo
-echo "--- log ---"; tail -6 server.log
