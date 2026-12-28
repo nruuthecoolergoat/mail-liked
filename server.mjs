@@ -1103,7 +1103,9 @@ const suVal = (sid, sel) => suEval(sid, `
   const el = [...document.querySelectorAll(${JSON.stringify(sel)})].find(e => e.offsetParent !== null);
   return el ? el.value : null;`);
 
-/* type, verify, and only fall back to harder methods when the field disagrees */
+/* type, verify, and only fall back to harder methods when the field disagrees.
+   NOTE: this is the FORM FIELD filler. The pool filler is suFillPool below —
+   two same-named top-level functions is a hard SyntaxError in a module. */
 async function suFill(sid, sel, text) {
   if (!(await suFocus(sid, sel))) return false;
   await CH.cdp.send("Input.insertText", { text }, sid).catch(() => {});
@@ -1528,9 +1530,10 @@ async function suBatch(count, minDelay, maxDelay) {
   SU.batch = null;
 }
 
-/* keep cycling until the pool actually holds the target number of live accounts.
-   one failure does not end it; three in a row does. */
-async function suFill(target, minDelay, maxDelay) {
+/* POOL filler — keep cycling until the pool actually holds the target number of
+   live accounts. one failure does not end it; three in a row does. named
+   suFillPool because suFill above is already the form-field filler. */
+async function suFillPool(target, minDelay, maxDelay) {
   const want = Math.max(1, Math.min(50, Number(target) || 1));
   const lo = Math.max(5, Number(minDelay) || 60) * 1000;
   const hi = Math.max(lo, (Number(maxDelay) || 120) * 1000);
@@ -1583,7 +1586,7 @@ function suKick(opts, count, minDelay, maxDelay) {
   suStage("starting");
   (async () => {
     try {
-      if (opts && opts.target) await suFill(opts.target, minDelay, maxDelay);
+      if (opts && opts.target) await suFillPool(opts.target, minDelay, maxDelay);
       else if (count) await suBatch(count, minDelay, maxDelay);
       else await suOne(opts);
     } catch (e) {
