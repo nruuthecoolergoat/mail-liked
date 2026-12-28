@@ -6,7 +6,7 @@
   Full rewrites of index.html and server.mjs are fine and expected. pull.sh is not.
   The server must be restarted after a pull or new routes 404 against the running process.
 */
-/* loli finder server v7.6 — proxy, pad vault, venice clerk pool, chrome bridge, tor/vnc */
+/* loli finder server v7.7 — proxy, pad vault, venice pool, venice signup, chrome bridge, tor/vnc */
 import http from "node:http";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
@@ -24,8 +24,12 @@ const PADS = path.join(DATA, "pads");
 const PROFILE = path.join(DATA, "chrome-profile");
 const INDEX = path.join(HERE, "index.html");
 const XV = ":99";
+
+/* the binary on this box is chrome 159 on linux; the identity says so too, so the
+   user agent, the client hints and the real handshake all agree. */
 const UA = process.env.CHROME_UA ||
-  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36";
+  "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36";
+const CHROME_MAJOR = (UA.match(/Chrome\/(\d+)/) || [])[1] || "159";
 const QUALITY0 = Math.min(95, Math.max(40, Number(process.env.CHROME_QUALITY) || 78));
 const AS_ROOT = typeof process.getuid === "function" && process.getuid() === 0;
 
@@ -47,6 +51,7 @@ const readBody = (req, limit = 8e6) => new Promise((ok, no) => {
 });
 const parseJson = s => { try { return JSON.parse(s || "{}"); } catch { return {}; } };
 const safeId = s => /^[\w-]{1,60}$/.test(String(s || ""));
+const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 /* ------------------------------------------------------------------ fetch proxy */
 async function handleFetch(req, res, u) {
@@ -123,7 +128,13 @@ let CI_BIN = process.env.CURL_IMPERSONATE || "";
 
 let vState = { accounts: [], lastError: null };
 try { vState = { ...vState, ...JSON.parse(fs.readFileSync(VFILE, "utf8")) }; } catch {}
-const vSave = () => fsp.writeFile(VFILE, JSON.stringify(vState, null, 2)).catch(() => {});
+
+/* writes are chained — two probes finishing together used to truncate the file */
+let vSaveChain = Promise.resolve();
+const vSave = () => {
+  vSaveChain = vSaveChain.then(() => fsp.writeFile(VFILE, JSON.stringify(vState, null, 2))).catch(() => {});
+  return vSaveChain;
+};
 const vToday = () => new Date().toISOString().slice(0, 10);
 
 function ciPick() {
@@ -160,9 +171,9 @@ function vHeaders(acct, extra) {
     "accept-language: en-US,en;q=0.9",
     "origin: https://venice.ai",
     "referer: https://venice.ai/",
-    "sec-ch-ua: \"Google Chrome\";v=\"159\", \"Not/A)Brand\";v=\"8\", \"Chromium\";v=\"159\"",
+    `sec-ch-ua: "Google Chrome";v="${CHROME_MAJOR}", "Not/A)Brand";v="8", "Chromium";v="${CHROME_MAJOR}"`,
     "sec-ch-ua-mobile: ?0",
-    "sec-ch-ua-platform: \"Windows\"",
+    "sec-ch-ua-platform: \"Linux\"",
     "sec-fetch-dest: empty",
     "sec-fetch-mode: cors",
     "sec-fetch-site: same-site",
@@ -258,8 +269,10 @@ async function vRefreshLimits(max = 2) {
       && (!a.checkedAt || now - a.checkedAt > 120000)).slice(0, max);
     for (const a of stale) {
       let lim = null;
-      try { a.jwt = vJwt(a); lim = await vLimits(a); }
-      catch { a.dead = true; }
+      /* only a real session failure kills the account — a curl blip does not */
+      try { a.jwt = vJwt(a); }
+      catch (e) { if (/no clerk session|no jwt|clerk client non-json/i.test(e.message)) a.dead = true; }
+      if (a.jwt) lim = await vLimits(a);
       a.jwt = null;
       a.checkedAt = Date.now();
       if (lim) { a.remaining = lim.remaining; a.resetAt = lim.resetAt; a.exhausted = lim.remaining === 0; a.dead = false; }
@@ -397,6 +410,14 @@ function vWebChat(acct, token, payload, res, pinnedId) {
       const rest = hdr.slice(sep + (crlf >= 0 ? 4 : 2));
       status = Number(((block.split(/\r?\n/)[0] || "").split(" ")[1] || 0));
       if (status !== 200) { err += rest; return; }
+      /* a 200 that is not a stream is a WAF page — retire it rather than
+         writing an empty reply the client renders as (empty response) */
+      const ct = ((block.match(/^content-type:\s*(.+)$/im) || [])[1] || "").toLowerCase();
+      if (!/event-stream/.test(ct)) {
+        err += rest;
+        kill();
+        return resolve({ status: 502, msg: "200 " + (ct || "no content-type") + " — WAF page: " + rest.replace(/\s+/g, " ").slice(0, 160) });
+      }
       started = true;
       res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store", "x-venice-account": acct.label || acct.id, "x-venice-rotated": pinnedId && pinnedId !== acct.id ? "1" : "0" });
       handle(rest);
@@ -519,12 +540,18 @@ function dropFrame() {
   FR.waiters.clear();
 }
 
+/* the core count is a CDP override because defineProperty does not stick; the
+   rest is plain patching of the loudest tells */
 const STEALTH_JS = `(() => {
   try { Object.defineProperty(Navigator.prototype, "webdriver", { get: () => false }); } catch (e) {}
   try { window.chrome = window.chrome || {}; window.chrome.runtime = window.chrome.runtime || {}; } catch (e) {}
   try {
     Object.defineProperty(Navigator.prototype, "languages", { get: () => ["en-US", "en"] });
     Object.defineProperty(Navigator.prototype, "language", { get: () => "en-US" });
+  } catch (e) {}
+  try {
+    Object.defineProperty(Navigator.prototype, "hardwareConcurrency", { get: () => 8 });
+    Object.defineProperty(Navigator.prototype, "deviceMemory", { get: () => 8 });
   } catch (e) {}
   try {
     const mk = (n, f) => { const o = Object.create(Plugin.prototype); Object.defineProperty(o, "name", { value: n }); Object.defineProperty(o, "filename", { value: f }); return o; };
@@ -583,7 +610,7 @@ async function ensureXvfb(disp, w, h) {
   if (r.status !== 0) throw new Error("Xvfb not installed — run scripts/tor-setup.sh");
   spawn("Xvfb", [disp, "-screen", "0", `${w}x${h}x24`, "-nolisten", "tcp", "+extension", "RANDR"], { detached: true, stdio: "ignore" }).unref();
   for (let i = 0; i < 40; i++) {
-    await new Promise(r2 => setTimeout(r2, 150));
+    await sleep(150);
     if (displayLive(disp)) return;
   }
   throw new Error("Xvfb did not come up on " + disp);
@@ -677,8 +704,18 @@ async function setActive(targetId) {
 
 async function applyStealth(sid) {
   const s = CH.cdp;
-  const meta = { brands: [{ brand: "Chromium", version: "141" }, { brand: "Google Chrome", version: "141" }, { brand: "Not?A_Brand", version: "24" }], fullVersion: "141.0.0.0", platform: "Windows", platformVersion: "15.0.0", architecture: "x86", model: "", mobile: false, bitness: "64", wow64: false };
-  await s.send("Emulation.setUserAgentOverride", { userAgent: UA, acceptLanguage: "en-US,en;q=0.9", platform: "Win32", userAgentMetadata: meta }, sid).catch(() => {});
+  const meta = {
+    brands: [
+      { brand: "Chromium", version: CHROME_MAJOR },
+      { brand: "Google Chrome", version: CHROME_MAJOR },
+      { brand: "Not?A_Brand", version: "24" }
+    ],
+    fullVersion: CHROME_MAJOR + ".0.0.0",
+    platform: "Linux", platformVersion: "6.5.0", architecture: "x86",
+    model: "", mobile: false, bitness: "64", wow64: false
+  };
+  await s.send("Emulation.setUserAgentOverride", { userAgent: UA, acceptLanguage: "en-US,en;q=0.9", platform: "Linux x86_64", userAgentMetadata: meta }, sid).catch(() => {});
+  await s.send("Emulation.setHardwareConcurrencyOverride", { hardwareConcurrency: 8 }, sid).catch(() => {});
   await s.send("Emulation.setTimezoneOverride", { timezoneId: "America/New_York" }, sid).catch(() => {});
   await s.send("Emulation.setLocaleOverride", { locale: "en-US" }, sid).catch(() => {});
   await s.send("Network.setExtraHTTPHeaders", { headers: { "accept-language": "en-US,en;q=0.9" } }, sid).catch(() => {});
@@ -711,9 +748,10 @@ async function navTo(raw) {
   else if (/^localhost(:\d+)?(\/|$)/i.test(url)) url = "http://" + url;
   else if (/^[\w-]+(\.[\w-]+)+(\/|$)/.test(url)) url = "https://" + url;
   else url = "https://duckduckgo.com/?q=" + encodeURIComponent(url);
-  let sid = activeSid();
-  if (!sid) { const t = await newTarget(url); sid = sidOf(t); }
-  else await CH.cdp.send("Page.navigate", { url }, sid).catch(() => {});
+  const sid = activeSid();
+  if (!sid) { const t = await newTarget(url); return sidOf(t); }
+  await CH.cdp.send("Page.navigate", { url }, sid).catch(() => {});
+  return sid;
 }
 
 const KEYMAP = { Enter: ["Enter", "Enter", 13], Backspace: ["Backspace", "Backspace", 8], Tab: ["Tab", "Tab", 9], Escape: ["Escape", "Escape", 27], ArrowUp: ["ArrowUp", "ArrowUp", 38], ArrowDown: ["ArrowDown", "ArrowDown", 40], ArrowLeft: ["ArrowLeft", "ArrowLeft", 37], ArrowRight: ["ArrowRight", "ArrowRight", 39], Home: ["Home", "Home", 36], End: ["End", "End", 35], PageUp: ["PageUp", "PageUp", 33], PageDown: ["PageDown", "PageDown", 34], Delete: ["Delete", "Delete", 46], F5: ["F5", "F5", 116], F11: ["F11", "F11", 122] };
@@ -767,12 +805,7 @@ async function mouseEvent(kind, b) {
     return;
   }
   if (kind === "move") {
-    await CH.cdp.send("Input.dispatchMouseEvent", {
-      type: "mouseMoved", x, y,
-      button: b.buttons ? button : "none",
-      buttons: b.buttons || 0,
-      pointerType: "mouse"
-    }, sid).catch(() => {});
+    await CH.cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y, button: b.buttons ? button : "none", buttons: b.buttons || 0, pointerType: "mouse" }, sid).catch(() => {});
     return;
   }
   if (kind === "press") {
@@ -810,13 +843,17 @@ async function chromeStart() {
   const bin = chromeBin();
   if (!bin) throw new Error("no chrome binary — run the install line, or set CHROME_BIN");
   await ensureXvfb(XV, 1440, 900);
+  CH.display = XV;
+  CH.displayReady = displayLive(XV);
   const args = [
     "--no-sandbox", "--remote-debugging-port=9222",
     "--user-data-dir=" + PROFILE,
     "--no-first-run", "--no-default-browser-check", "--no-service-autorun",
     "--disable-blink-features=AutomationControlled",
     "--disable-features=Translate,OptimizationHints,MediaRouter,AcceptCHFrame",
-    "--disable-dev-shm-usage", "--disable-gpu", "--mute-audio",
+    /* swiftshader: without it there is no webgl at all, which is a loud tell */
+    "--disable-dev-shm-usage", "--use-gl=angle", "--use-angle=swiftshader",
+    "--enable-unsafe-swiftshader", "--mute-audio",
     "--force-device-scale-factor=" + CH.dpr,
     "--disable-backgrounding-occluded-windows", "--disable-renderer-backgrounding",
     "--disable-background-timer-throttling",
@@ -836,8 +873,8 @@ async function chromeStart() {
   });
 
   let wsUrl = null;
-  for (let i = 0; i < 100; i++) {
-    await new Promise(r => setTimeout(r, 150));
+  for (let i = 0; i < 160; i++) {
+    await sleep(150);
     try {
       const r = await fetch("http://127.0.0.1:9222/json/version", { signal: AbortSignal.timeout(800) });
       const j = await r.json();
@@ -845,7 +882,7 @@ async function chromeStart() {
       if (wsUrl) break;
     } catch {}
   }
-  if (!wsUrl) throw new Error("chrome debug port never opened");
+  if (!wsUrl) { try { CH.proc.kill("SIGKILL"); } catch {} CH.proc = null; throw new Error("chrome debug port never opened"); }
 
   CH.cdp = new CDP(wsUrl);
   await CH.cdp.connect();
@@ -926,6 +963,534 @@ async function chromeSave() {
   return rec;
 }
 
+/* ------------------------------------------------------------------ venice signup */
+/* the whole loop from the shell script, but server-side: a tab is driven over
+   CDP, the code is read out of the Tuta list by row timestamp, the cookie is
+   validated through vProbeCookie and only then stored. */
+const SFILE = path.join(DATA, "signup.json");
+const ALIAS_FILE = path.join(DATA, "used-aliases.txt");
+const SIGNUP_URL = "https://venice.ai/sign-up";
+const TUTA_HOSTS = ["https://app.tuta.com/", "https://app.tutanota.com/", "https://tuta.com/login"];
+const EMAIL_SEL = "input[type=email],input[name=emailAddress],input[autocomplete=email]";
+const CODE_SEL = "input[inputmode=numeric],input[name=code],input[autocomplete='one-time-code']";
+const TEXT_SEL = "input[type=text]:not([name=code]),input:not([type])";
+const TURNSTILE = 'iframe[src*="challenges.cloudflare.com"],iframe[src*="turnstile"],.cf-turnstile,#cf-challenge,[id*=turnstile]';
+const OFFSITE = /appleid\.apple\.com|accounts\.google\.com|login\.microsoftonline\.com|github\.com\/login/i;
+const REJECT_TEXT = /already (?:registered|in use|exists|taken)|not allowed|isn.t allowed|disposable|invalid email|not a valid email|too many|try again later/i;
+const CODE_BAD = /incorrect code|invalid code|code is invalid|wrong code/i;
+
+/* punctuation needs real VK codes — charCodeAt gives 46 for "." which is VK_DELETE */
+const PUNCT = {
+  ".": ["Period", 190, false], "-": ["Minus", 189, false], "_": ["Minus", 189, true],
+  "@": ["Digit2", 50, true], "!": ["Digit1", 49, true], "*": ["Digit8", 56, true],
+  "+": ["Equal", 187, true], "=": ["Equal", 187, false], "/": ["Slash", 191, false],
+  ":": ["Semicolon", 186, true], ";": ["Semicolon", 186, false], "#": ["Digit3", 51, true],
+  "$": ["Digit4", 52, true], "%": ["Digit5", 53, true], "&": ["Digit7", 55, true],
+  ",": ["Comma", 188, false], "'": ["Quote", 222, false], " ": ["Space", 32, false]
+};
+
+const SU = {
+  running: false, abort: false, stage: "idle", alias: "", job: 0,
+  batch: null, log: [], clients: new Set(), lastError: "",
+  config: { aliasDomain: "", tutaUser: "", tutaPass: "" }
+};
+try { Object.assign(SU.config, JSON.parse(fs.readFileSync(SFILE, "utf8"))); } catch {}
+const suSave = () => fsp.writeFile(SFILE, JSON.stringify(SU.config, null, 2)).catch(() => {});
+
+function suLog(msg, cls) {
+  const rec = { t: Date.now(), msg: String(msg).slice(0, 400), cls: cls || "" };
+  SU.log.push(rec);
+  if (SU.log.length > 500) SU.log.shift();
+  const s = "data: " + JSON.stringify({ t: "log", ...rec }) + "\n\n";
+  for (const c of SU.clients) { try { c.write(s); } catch {} }
+  return rec;
+}
+function suStage(s) {
+  SU.stage = s;
+  const out = "data: " + JSON.stringify({ t: "state", state: suState() }) + "\n\n";
+  for (const c of SU.clients) { try { c.write(out); } catch {} }
+}
+function suState() {
+  return {
+    running: SU.running, stage: SU.stage, alias: SU.alias, lastError: SU.lastError,
+    batch: SU.batch, config: { aliasDomain: SU.config.aliasDomain, tutaUser: SU.config.tutaUser, tutaPassSet: !!SU.config.tutaPass }
+  };
+}
+
+async function suNewAlias() {
+  const dom = (SU.config.aliasDomain || "").trim().replace(/^@/, "");
+  if (!dom) throw new Error("alias domain not set — put it in the signup panel first");
+  for (let i = 0; i < 40; i++) {
+    const a = "v7-" + Math.random().toString(36).slice(2, 8) + "@" + dom;
+    const seen = await fsp.readFile(ALIAS_FILE, "utf8").catch(() => "");
+    if (seen.includes(a)) continue;
+    await fsp.appendFile(ALIAS_FILE, a + " " + new Date().toISOString() + "\n").catch(() => {});
+    return a;
+  }
+  throw new Error("could not mint a unique alias");
+}
+
+async function suEval(sid, body) {
+  const r = await CH.cdp.send("Runtime.evaluate",
+    { expression: "(() => { " + body + " })()", returnByValue: true, awaitPromise: true }, sid);
+  if (r.exceptionDetails) throw new Error(r.exceptionDetails.text);
+  return r.result ? r.result.value : undefined;
+}
+const suText = sid => suEval(sid, "return document.body.innerText");
+
+async function suType(sid, text) {
+  for (const ch of text) {
+    let code, vk, shift;
+    if (/[a-zA-Z]/.test(ch)) { code = "Key" + ch.toUpperCase(); vk = ch.toUpperCase().charCodeAt(0); shift = /[A-Z]/.test(ch); }
+    else if (/[0-9]/.test(ch)) { code = "Digit" + ch; vk = ch.charCodeAt(0); shift = false; }
+    else if (PUNCT[ch]) { [code, vk, shift] = PUNCT[ch]; }
+    else { code = ch; vk = 0; shift = false; }
+    const mods = shift ? 8 : 0;
+    await CH.cdp.send("Input.dispatchKeyEvent", { type: "keyDown", text: ch, unmodifiedText: ch, key: ch, code, windowsVirtualKeyCode: vk, nativeVirtualKeyCode: vk, modifiers: mods }, sid).catch(() => {});
+    await CH.cdp.send("Input.dispatchKeyEvent", { type: "keyUp", key: ch, code, windowsVirtualKeyCode: vk, nativeVirtualKeyCode: vk, modifiers: mods }, sid).catch(() => {});
+    await sleep(25 + Math.random() * 55);
+  }
+}
+async function suEnter(sid) {
+  for (const type of ["keyDown", "keyUp"]) {
+    await CH.cdp.send("Input.dispatchKeyEvent", { type, key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 }, sid);
+  }
+}
+async function suClickAt(sid, x, y) {
+  await CH.cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y, button: "none", buttons: 0 }, sid).catch(() => {});
+  await sleep(60);
+  await CH.cdp.send("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", buttons: 1, clickCount: 1 }, sid).catch(() => {});
+  await sleep(50);
+  await CH.cdp.send("Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "left", buttons: 0, clickCount: 1 }, sid).catch(() => {});
+}
+async function suClickText(sid, re) {
+  const box = await suEval(sid, `
+    const rx = new RegExp(${JSON.stringify(re.source)}, "i");
+    const el = [...document.querySelectorAll("button,[role=button],input[type=submit],a")]
+      .find(e => rx.test((e.innerText || e.value || e.getAttribute("aria-label") || "").trim()) && e.offsetParent !== null && !e.disabled);
+    if (!el) return null;
+    const r = el.getBoundingClientRect();
+    if (r.width < 2 || r.height < 2) return null;
+    return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2), label: (el.innerText || e.value || "").trim().slice(0, 30) };`);
+  if (!box) return false;
+  await suClickAt(sid, box.x, box.y);
+  return box.label || "button";
+}
+async function suFocus(sid, sel) {
+  return suEval(sid, `
+    const el = [...document.querySelectorAll(${JSON.stringify(sel)})].find(e => e.offsetParent !== null);
+    if (!el) return false;
+    el.focus();
+    if (el.select) el.select();
+    return true;`);
+}
+const suVal = (sid, sel) => suEval(sid, `
+  const el = [...document.querySelectorAll(${JSON.stringify(sel)})].find(e => e.offsetParent !== null);
+  return el ? el.value : null;`);
+
+/* type, verify, and only fall back to harder methods when the field disagrees */
+async function suFill(sid, sel, text) {
+  if (!(await suFocus(sid, sel))) return false;
+  await CH.cdp.send("Input.insertText", { text }, sid).catch(() => {});
+  await sleep(110);
+  if ((await suVal(sid, sel)) === text) return true;
+
+  await suFocus(sid, sel);
+  await CH.cdp.send("Input.dispatchKeyEvent", { type: "keyDown", key: "a", code: "KeyA", windowsVirtualKeyCode: 65, modifiers: 2 }, sid).catch(() => {});
+  await CH.cdp.send("Input.dispatchKeyEvent", { type: "keyUp", key: "a", code: "KeyA", windowsVirtualKeyCode: 65, modifiers: 2 }, sid).catch(() => {});
+  await CH.cdp.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Backspace", code: "Backspace", windowsVirtualKeyCode: 8 }, sid).catch(() => {});
+  await CH.cdp.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Backspace", code: "Backspace", windowsVirtualKeyCode: 8 }, sid).catch(() => {});
+  await suType(sid, text);
+  await sleep(130);
+  if ((await suVal(sid, sel)) === text) return true;
+
+  await suEval(sid, `
+    const el = [...document.querySelectorAll(${JSON.stringify(sel)})].find(e => e.offsetParent !== null);
+    if (!el) return false;
+    const set = Object.getOwnPropertyDescriptor(el.constructor.prototype, "value").set;
+    set.call(el, ${JSON.stringify(text)});
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+    el.dispatchEvent(new Event("change", { bubbles: true }));
+    return true;`);
+  await sleep(130);
+  const got = await suVal(sid, sel);
+  if (got !== text) throw new Error("field " + sel + " would not take the value (got " + JSON.stringify(got) + ")");
+  suLog("field needed the DOM setter: " + sel, "w");
+  return true;
+}
+
+async function suWait(sid, expr, ms, what) {
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    if (SU.abort) throw new Error("aborted");
+    if (await suEval(sid, "return !!(" + expr + ")").catch(() => false)) return true;
+    await sleep(320);
+  }
+  throw new Error("timeout waiting for " + (what || expr.slice(0, 40)));
+}
+
+const suDead = sid => suEval(sid,
+  "return /chromewebdata|can.t be reached|DNS_PROBE|ERR_NAME|ERR_CONNECTION|ERR_TUNNEL/.test(location.href + ' ' + document.body.innerText)")
+  .catch(() => true);
+
+const suStateOf = sid => suEval(sid, `
+  const vis = e => e && e.offsetParent !== null && !e.disabled;
+  const q = sel => [...document.querySelectorAll(sel)].filter(vis)[0] || null;
+  const em = q(${JSON.stringify(EMAIL_SEL)});
+  const pw = q("input[type=password]");
+  return {
+    url: location.href,
+    offsite: ${OFFSITE}.test(location.href),
+    hasEmail: !!em, emailEmpty: !!em && !em.value,
+    hasPw: !!pw, pwEmpty: !!pw && !pw.value,
+    code: !!q(${JSON.stringify(CODE_SEL)}),
+    turnstile: !!document.querySelector(${JSON.stringify(TURNSTILE)}),
+    txt: document.body.innerText.replace(/\\s+/g, " ").slice(0, 400)
+  };`);
+
+const genPass = () => "Vv" + Math.random().toString(36).slice(2, 10) + "9!";
+const CODE_RE = /(?<!\d)(\d{6})(?!\d)/g;
+
+async function suOpenTuta() {
+  const t = await CH.cdp.send("Target.getTargets").catch(() => ({ targetInfos: [] }));
+  const hit = t.targetInfos.find(x => x.type === "page" && /tuta\.com|tutanota\.com/.test(x.url));
+  if (hit) {
+    const sid = sidOf(hit.targetId) || await attach(hit.targetId);
+    if (!(await suDead(sid))) return sid;
+  }
+  const targetId = await newTarget("about:blank");
+  const sid = sidOf(targetId);
+  for (const url of TUTA_HOSTS) {
+    await CH.cdp.send("Page.navigate", { url }, sid).catch(() => {});
+    await sleep(4200);
+    if (!(await suDead(sid))) { suLog("tuta: loaded " + url); return sid; }
+    suLog("tuta: " + url + " did not load", "w");
+  }
+  throw new Error("no tuta host loaded");
+}
+
+const suListScore = async sid => ((await suText(sid).catch(() => "")) || "").match(/\d{1,2}:\d{2}/g)?.length || 0;
+
+/* an opened message hides the list, so come back to the inbox before comparing */
+async function suEnsureList(sid) {
+  if ((await suListScore(sid)) >= 3) return true;
+  for (let i = 0; i < 5; i++) {
+    const clicked = await suEval(sid, `
+      const el = [...document.querySelectorAll("a,button,div[role=button],li,span")]
+        .filter(e => e.offsetParent !== null && /^inbox$/i.test((e.innerText || "").trim()))[0];
+      if (!el) return false;
+      el.click();
+      return true;`);
+    if (!clicked) await suEnter(sid).catch(() => {});
+    await sleep(1700);
+    if ((await suListScore(sid)) >= 3) return true;
+  }
+  return false;
+}
+
+async function suTutaLogin(sid) {
+  await suWait(sid, "document.querySelector('input[type=email],input[type=text],input[type=password]')", 35000, "the tuta login form");
+  await sleep(1000);
+  await suClickText(sid, /^(accept|accept all|allow all|got it|agree|ok)$/i).catch(() => {});
+  const user = SU.config.tutaUser;
+  const pass = SU.config.tutaPass;
+  if (!user || !pass) throw new Error("tuta credentials not set");
+  const userField = "input[type=email],input[type=text]";
+  if (await suEval(sid, "return !!document.querySelector('input[type=password]')")) {
+    await suFill(sid, userField, user);
+  } else {
+    await suFill(sid, userField, user);
+    await sleep(400);
+    if (!(await suClickText(sid, /next|continue|weiter|login|sign ?in|anmelden|submit/i))) await suEnter(sid);
+    await sleep(1800);
+  }
+  await suWait(sid, "document.querySelector('input[type=password]')", 30000, "the password field");
+  await suFill(sid, "input[type=password]", pass);
+  await sleep(350);
+  if (!(await suClickText(sid, /^(login|sign ?in|anmelden|next|continue|submit)$/i))) await suEnter(sid);
+  await suWait(sid, "!/\\/login/.test(location.href) && !document.querySelector('input[type=password]')", 60000, "the inbox");
+  const t = await suText(sid);
+  if (/invalid|wrong|falsch|incorrect/i.test(t.slice(0, 800))) throw new Error("tuta refused the login");
+  suLog("tuta: logged in");
+}
+
+async function suTutaReady(sid) {
+  const u = await suEval(sid, "return location.href");
+  const needs = /\/login/.test(u) || await suEval(sid, "return !!document.querySelector('input[type=password]')");
+  if (needs) await suTutaLogin(sid);
+  await suEnsureList(sid);
+}
+
+/* rows carry "HH:MM 123456 is your verification code" — rank by that timestamp
+   so a leftover from an earlier run can never win */
+async function suFreshCode(sid, baseline) {
+  await suEnsureList(sid);
+  const end = Date.now() + 150000;
+  const since = Date.now() - 120000;
+  let opened = false, relaxed = false, lastLog = 0;
+
+  const hitsOf = async () => {
+    const t = await suText(sid);
+    return [...t.matchAll(CODE_RE)].map(m => {
+      const before = t.slice(Math.max(0, m.index - 130), m.index);
+      const hm = /(\d{1,2}):(\d{2})\s*$/.exec(before.replace(/\s+$/, "")) || /(\d{1,2}):(\d{2})/.exec(before.slice(-24));
+      let ts = 0;
+      if (hm) { const d = new Date(); d.setHours(+hm[1], +hm[2], 0, 0); ts = d.getTime(); if (ts > Date.now() + 3600000) ts -= 86400000; }
+      return { code: m[1], ts, ctx: t.slice(Math.max(0, m.index - 110), m.index + 70).replace(/\s+/g, " ") };
+    });
+  };
+
+  while (Date.now() < end) {
+    if (SU.abort) throw new Error("aborted");
+    const hits = await hitsOf();
+    const usable = hits.filter(x => !baseline.has(x.code) && /verification code|is your code|security code|venice/i.test(x.ctx));
+    const fresh = usable.filter(x => x.ts && x.ts >= since).sort((a, b) => b.ts - a.ts);
+    const pick = fresh[0] || (relaxed ? usable.sort((a, b) => b.ts - a.ts)[0] : null);
+    if (pick) { suLog("code context: …" + pick.ctx.slice(-80)); baseline.add(pick.code); return pick.code; }
+
+    if (opened) {
+      const inner = await suEval(sid, `
+        return [...document.querySelectorAll("iframe")]
+          .map(f => { try { return f.contentDocument ? f.contentDocument.body.innerText : ""; } catch (e) { return ""; } })
+          .join("\\n");`);
+      const f = [...String(inner || "").matchAll(CODE_RE)].map(m => m[1]).find(c => !baseline.has(c));
+      if (f) { baseline.add(f); return f; }
+    }
+    if (!opened && Date.now() > end - 95000) {
+      opened = await suEval(sid, `
+        const rows = [...document.querySelectorAll("div,li,a")]
+          .filter(e => e.offsetParent !== null && (e.innerText || "").length < 400);
+        const pick = rows.find(e => /verification code/i.test(e.innerText || ""))
+          || rows.find(e => /venice|33mail/i.test(e.innerText || ""));
+        if (!pick) return false;
+        pick.click();
+        return true;`);
+      suLog(opened ? "tuta: opened a matching row" : "tuta: nothing to open yet");
+    }
+    if (!relaxed && Date.now() > end - 60000) { relaxed = true; suLog("tuta: relaxing the freshness rule", "w"); }
+    if (Date.now() - lastLog > 15000) { lastLog = Date.now(); suLog("inbox: " + (await suText(sid)).replace(/\s+/g, " ").slice(0, 180)); }
+    await sleep(1100);
+  }
+  throw new Error("no code arrived in 150s");
+}
+
+const suCookie = async sid => {
+  const r = await CH.cdp.send("Network.getCookies", { urls: ["https://clerk.venice.ai"] }, sid).catch(() => ({}));
+  const c = (r.cookies || []).find(x => x.name === "__client" && x.value);
+  return c ? c.value : null;
+};
+async function suClearClerk(sid) {
+  await CH.cdp.send("Network.deleteCookies", { name: "__client", url: "https://clerk.venice.ai/" }, sid).catch(() => {});
+  await CH.cdp.send("Network.deleteCookies", { name: "__session", url: "https://venice.ai/" }, sid).catch(() => {});
+}
+
+/* react to whatever the page is showing instead of walking a fixed script */
+async function suDrive(ven, tuta, baseline, alias, opts) {
+  let codeAt = 0, ts = 0, submits = 0, lastSubmit = 0, nameSet = false, lastDump = Date.now();
+  let retries = 0, lastRetry = 0, lastPoll = 0, offsite = 0, badCodes = 0, refilled = 0;
+  let manual = !!opts.manual;
+  let end = Date.now() + (manual ? 600000 : 360000);
+  if (manual) suLog("manual mode — clear the check in the pane, the loop keeps watching");
+
+  while (Date.now() < end) {
+    if (SU.abort) throw new Error("aborted");
+    const s = await suStateOf(ven);
+    if (REJECT_TEXT.test(s.txt)) throw new Error("venice says: " + s.txt.slice(0, 200));
+
+    if (CODE_BAD.test(s.txt) && codeAt) {
+      badCodes++;
+      suLog("code rejected (" + badCodes + ") — reading again", "w");
+      codeAt = 0;
+      if (badCodes >= 4) throw new Error("four codes rejected");
+      await sleep(1800);
+      continue;
+    }
+
+    const c0 = await suCookie(ven);
+    if (c0) { try { await vProbeCookie(c0); return c0; } catch {} }
+
+    if (s.offsite) {
+      offsite++;
+      if (offsite > 4) throw new Error("kept landing on an offsite oauth host");
+      suLog("offsite: " + s.url.slice(0, 60) + " — back to signup", "w");
+      await CH.cdp.send("Page.navigate", { url: SIGNUP_URL }, ven).catch(() => {});
+      await sleep(3800);
+      continue;
+    }
+
+    const protect = /protect-check|Verification didn.t complete/i.test(s.url + " " + s.txt);
+    if (protect && SU.stage !== "protect-check") { await setActive(CH.sessions.get(ven).targetId); suStage("protect-check"); }
+
+    if (protect) {
+      const failed = /Verification didn.t complete/i.test(s.txt);
+      if (failed && !manual && retries < 5 && Date.now() - lastRetry > 45000) {
+        retries++; lastRetry = Date.now();
+        await setActive(CH.sessions.get(ven).targetId);
+        const hit = await suClickText(ven, /try again|retry|verify/i);
+        if (!hit) await suClickAt(ven, 300, 380);
+        suLog("protect retry " + retries + "/5" + (hit ? "" : " (body click)"), "w");
+        await sleep(4500);
+        continue;
+      }
+      if (failed && !manual && retries >= 5) {
+        manual = true;
+        end = Date.now() + 600000;
+        await setActive(CH.sessions.get(ven).targetId);
+        suLog("!! the check will not clear itself — take over in the pane", "e");
+        suLog("   click Try again, then whatever it asks. the loop grabs the cookie the moment it exists.");
+      }
+      if (manual) {
+        if (s.hasEmail && s.emailEmpty && refilled < 4) { refilled++; if (await suFill(ven, EMAIL_SEL, alias)) suLog("refilled the alias after a reset", "w"); }
+        if (s.hasPw && s.pwEmpty) { if (await suFill(ven, "input[type=password]", genPass())) suLog("refilled a password", "w"); }
+        if (s.hasEmail && s.hasPw && !s.emailEmpty && !s.pwEmpty && Date.now() - lastSubmit > 8000 && submits < 20) {
+          submits++; lastSubmit = Date.now();
+          await suFocus(ven, "input[type=password]");
+          await suEnter(ven);
+          suLog("resubmitted");
+          await sleep(3800);
+          continue;
+        }
+        if (Date.now() - lastDump > 20000) { lastDump = Date.now(); suLog("manual: " + s.txt.slice(0, 110)); }
+        await sleep(1800);
+        continue;
+      }
+      if (!failed && Date.now() - lastPoll > 15000) { lastPoll = Date.now(); await suClickText(ven, /verify|continue|try again/i); }
+      await sleep(1400);
+      continue;
+    }
+
+    if (s.turnstile && ts < 6 && !s.code) {
+      ts++;
+      const box = await suEval(ven, `
+        const f = document.querySelector(${JSON.stringify(TURNSTILE)});
+        if (!f) return null;
+        const r = f.getBoundingClientRect();
+        if (r.width < 4 || r.height < 4) return null;
+        return { x: Math.round(r.left + Math.min(30, r.width / 2)), y: Math.round(r.top + Math.min(30, r.height / 2)) };`);
+      if (box) { await suClickAt(ven, box.x, box.y); suLog("clicked the challenge widget"); }
+      await sleep(3200);
+      continue;
+    }
+    if (s.hasEmail && s.emailEmpty) { if (await suFill(ven, EMAIL_SEL, alias)) suLog("email filled"); continue; }
+    if (s.hasPw && s.pwEmpty) { if (await suFill(ven, "input[type=password]", genPass())) suLog("password filled"); continue; }
+
+    if (s.code && Date.now() - codeAt > 25000) {
+      suStage("waiting for the code");
+      await setActive(CH.sessions.get(tuta).targetId);
+      const c = await suFreshCode(tuta, baseline);
+      await setActive(CH.sessions.get(ven).targetId);
+      suStage("signing up");
+      suLog("code: " + c);
+      await suFill(ven, CODE_SEL, c);
+      await suEnter(ven);
+      codeAt = Date.now();
+      continue;
+    }
+    if (!s.code && !s.hasPw && !s.hasEmail && !nameSet) {
+      const got = await suEval(ven, `
+        const el = [...document.querySelectorAll(${JSON.stringify(TEXT_SEL)})].find(e => e.offsetParent !== null && !e.value);
+        if (!el) return false;
+        el.focus();
+        return true;`);
+      if (got) { await suType(ven, "Nru"); await suEnter(ven); nameSet = true; suLog("filled a name step"); await sleep(1100); continue; }
+    }
+    if (s.hasEmail && s.hasPw && !s.code && !s.emailEmpty && !s.pwEmpty && submits < 20 && Date.now() - lastSubmit > 8000) {
+      submits++; lastSubmit = Date.now();
+      await suFocus(ven, "input[type=password]");
+      await suEnter(ven);
+      suLog("submitted #" + submits + " (enter)");
+      await sleep(2300);
+      if (submits > 1) {
+        const label = await suClickText(ven, /^(continue|next|sign ?up|create account|get started|submit)$/i);
+        if (label) suLog("also clicked: " + label);
+        await sleep(2300);
+      }
+      continue;
+    }
+    if (Date.now() - lastDump > 15000) {
+      lastDump = Date.now();
+      suLog("state: " + s.url.replace(/^https?:\/\//, "").slice(0, 80) + " | " + s.txt.slice(0, 110));
+    }
+    await sleep(1400);
+  }
+  throw new Error(manual ? "manual window expired" : "signup did not complete in 360s");
+}
+
+async function suOne(opts = {}) {
+  if (!SU.config.aliasDomain) throw new Error("set the alias domain in the signup panel first");
+  if (!SU.config.tutaUser || !SU.config.tutaPass) throw new Error("set the tuta credentials in the signup panel first");
+  if (!CH.running || !CH.cdp) await chromeStart();
+
+  suStage("opening tuta");
+  const tuta = await suOpenTuta();
+  await suTutaReady(tuta);
+  const baseline = new Set([...(await suText(tuta)).matchAll(CODE_RE)].map(m => m[1]));
+  suLog("baseline holds " + baseline.size + " existing code(s)");
+
+  const alias = await suNewAlias();
+  SU.alias = alias;
+  suLog("alias: " + alias);
+
+  suStage("opening signup");
+  const venTarget = await newTarget("about:blank");
+  const ven = sidOf(venTarget);
+  await suClearClerk(ven);
+  await CH.cdp.send("Page.navigate", { url: SIGNUP_URL }, ven).catch(() => {});
+  await suWait(ven, "document.querySelector('" + EMAIL_SEL + "')", 45000, "the signup email field");
+  await suClickText(ven, /^(accept|accept all|allow all|got it|agree|ok)$/i).catch(() => {});
+
+  suStage("signing up");
+  const cookie = await suDrive(ven, tuta, baseline, alias, opts);
+  const acct = await vAddCookie(cookie, alias);
+  await suClearClerk(ven);
+  await CH.cdp.send("Page.navigate", { url: SIGNUP_URL }, ven).catch(() => {});
+  suLog("ADDED " + (acct.label || acct.id) + " — " + acct.remaining + " left", "s");
+  return { id: acct.id, label: acct.label, remaining: acct.remaining, resetAt: acct.resetAt };
+}
+
+async function suBatch(count, minDelay, maxDelay) {
+  const total = Math.max(1, Math.min(20, Number(count) || 1));
+  const lo = Math.max(5, Number(minDelay) || 60) * 1000;
+  const hi = Math.max(lo, (Number(maxDelay) || 120) * 1000);
+  let added = 0;
+  SU.batch = { total, done: 0, added: 0 };
+  for (let i = 1; i <= total; i++) {
+    if (SU.abort) break;
+    SU.batch.done = i;
+    suLog("=== cycle " + i + "/" + total + " ===");
+    try { await suOne(); added++; SU.batch.added = added; }
+    catch (e) { SU.lastError = e.message; suLog("cycle " + i + " failed: " + e.message, "e"); }
+    if (i < total && !SU.abort) {
+      const w = lo + Math.random() * (hi - lo);
+      suLog("pacing " + Math.round(w / 1000) + "s");
+      await sleep(w);
+    }
+  }
+  suLog("batch done: " + added + " of " + total + " added", added ? "s" : "w");
+  SU.batch = null;
+}
+
+function suKick(opts, count, minDelay, maxDelay) {
+  if (SU.running) throw new Error("a signup is already running");
+  SU.running = true;
+  SU.abort = false;
+  SU.lastError = "";
+  SU.job++;
+  const job = SU.job;
+  suStage("starting");
+  (async () => {
+    try {
+      if (count) await suBatch(count, minDelay, maxDelay);
+      else await suOne(opts);
+    } catch (e) {
+      SU.lastError = e.message;
+      suLog("FAIL: " + e.message, "e");
+    } finally {
+      if (job === SU.job) { SU.running = false; suStage(SU.lastError ? "failed" : "idle"); }
+    }
+  })();
+}
+
 /* ------------------------------------------------------------------ tor over vnc */
 const XT = ":98";
 const TOR_DIR = path.join(DATA, "tor-browser");
@@ -974,10 +1539,9 @@ function torLog(msg) {
 }
 function torBroadcastState() {
   const s = JSON.stringify({ t: "state", status: TOR.status, error: TOR.error, running: TOR.running, socks: TOR.socks });
-  for (const c of TOR.clients) { try { c.write("data: " + s + "\n\n"); } catch {} }
+  for (const c of TOR.clients) { try { c.write(s + "\n\n"); } catch {} }
 }
 const killPattern = p => { try { spawnSync("pkill", ["-f", p]); } catch {} };
-const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 function tcpOpen(port) {
   return new Promise(ok => {
@@ -1344,6 +1908,60 @@ const server = http.createServer(async (req, res) => {
       keysInEnv: (process.env.VENICE_KEYS || "").split(/[,\s]+/).filter(Boolean).length
     });
 
+    /* signup */
+    if (p === "/api/signup/config") {
+      if (m === "GET") return json(res, 200, suState().config);
+      if (m === "POST") {
+        const b = parseJson(await readBody(req));
+        if (typeof b.aliasDomain === "string") SU.config.aliasDomain = b.aliasDomain.trim().replace(/^@/, "");
+        if (typeof b.tutaUser === "string") SU.config.tutaUser = b.tutaUser.trim();
+        if (typeof b.tutaPass === "string" && b.tutaPass) SU.config.tutaPass = b.tutaPass;
+        await suSave();
+        return json(res, 200, suState().config);
+      }
+    }
+    if (p === "/api/signup/state") return json(res, 200, { ...suState(), log: SU.log.slice(-120) });
+    if (p === "/api/signup/start" && m === "POST") {
+      const b = parseJson(await readBody(req));
+      suKick({ manual: !!b.manual });
+      return json(res, 200, { ok: true, state: suState() });
+    }
+    if (p === "/api/signup/batch" && m === "POST") {
+      const b = parseJson(await readBody(req));
+      suKick({}, b.count, b.minDelay, b.maxDelay);
+      return json(res, 200, { ok: true, state: suState() });
+    }
+    if (p === "/api/signup/stop" && m === "POST") {
+      SU.abort = true;
+      return json(res, 200, { ok: true });
+    }
+    if (p === "/api/signup/log") {
+      res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store", connection: "keep-alive" });
+      res.write("retry: 1500\n\n");
+      SU.clients.add(res);
+      res.write("data: " + JSON.stringify({ t: "state", state: suState() }) + "\n\n");
+      for (const l of SU.log.slice(-80)) res.write("data: " + JSON.stringify({ t: "log", ...l }) + "\n\n");
+      const ping = setInterval(() => { try { res.write(": ping\n\n"); } catch {} }, 15000);
+      req.on("close", () => { clearInterval(ping); SU.clients.delete(res); });
+      return;
+    }
+    if (p === "/api/signup/smoke" && m === "POST") {
+      const a = vReady().find(x => x.kind === "clerk");
+      if (!a) return json(res, 503, { error: "no ready clerk account" });
+      const fake = { writeHead: (c, h) => { res.writeHead(c, h); }, write: b => res.write(b), end: () => res.end() };
+      const r = await vKeyChat || null;
+      let out = null;
+      for (let i = 0; i < 1; i++) {
+        try {
+          const token = await vMint(a);
+          const payload = JSON.stringify(vEnvelope([{ role: "user", content: "reply with the single word: ok" }]));
+          out = await vWebChat(a, token, payload, fake, a.id);
+        } catch (e) { out = { status: 502, msg: e.message }; }
+      }
+      if (out === true) return;
+      return json(res, (out && out.status) || 502, { error: (out && out.msg) || "smoke failed" });
+    }
+
     if (p === "/api/chrome/start" && m === "POST") return json(res, 200, await chromeStart());
     if (p === "/api/chrome/close" && m === "POST") { await chromeClose(); return json(res, 200, { ok: true }); }
     if (p === "/api/chrome/open" && m === "POST") {
@@ -1355,6 +1973,20 @@ const server = http.createServer(async (req, res) => {
     if (p === "/api/chrome/quality" && m === "POST") {
       const b = parseJson(await readBody(req));
       return json(res, 200, { quality: await setQuality(b.quality) });
+    }
+    if (p === "/api/chrome/clerkcookie" && m === "POST") {
+      const sid = activeSid();
+      if (!sid) return json(res, 400, { error: "no tab — open the signup page in the chrome pane" });
+      const b = parseJson(await readBody(req));
+      const r = await CH.cdp.send("Network.getCookies", { urls: ["https://clerk.venice.ai"] }, sid).catch(() => ({}));
+      const c = (r.cookies || []).find(x => x.name === "__client" && x.value);
+      if (!c) return json(res, 404, { error: "no __client cookie on this tab" });
+      let acct;
+      try { acct = await vAddCookie(c.value, b.label); }
+      catch (e) { return json(res, 400, { error: "cookie rejected: " + e.message }); }
+      await suClearClerk(sid);
+      const { jwt, ...out } = acct;
+      return json(res, 200, { account: out });
     }
 
     if (p === "/api/chrome/frame") {
@@ -1413,7 +2045,7 @@ const server = http.createServer(async (req, res) => {
       if (b.kind === "new") await newTarget("about:blank");
       else if (b.kind === "close" && b.id) {
         await CH.cdp.send("Target.closeTarget", { targetId: b.id }).catch(() => {});
-        await new Promise(r => setTimeout(r, 180));
+        await sleep(180);
         await broadcastTabs();
         const sid = activeSid();
         if (sid) startCast(sid);
@@ -1516,5 +2148,6 @@ server.listen(PORT, () => {
   console.log("novnc: " + (NOVNC || "MISSING — run scripts/tor-setup.sh"));
   console.log("curl-impersonate: " + (ciPick() || "not installed yet — fetched on first send"));
   console.log("venice accounts: " + vState.accounts.length);
+  console.log("signup alias domain: " + (SU.config.aliasDomain || "unset"));
   console.log("running as root: " + AS_ROOT);
 });
