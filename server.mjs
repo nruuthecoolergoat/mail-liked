@@ -7,7 +7,7 @@
   NO SHEBANG — pull.sh runs `node server.mjs`, and a stray blank first line would turn a
   shebang into a syntax error.
 */
-/* loli finder server v7.8 — proxy, pad vault, venice pool, venice signup, chrome bridge, tor/vnc */
+/* loli finder server v7.9 — proxy, pad vault, venice pool, venice signup, chrome bridge, tor/vnc */
 import http from "node:http";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
@@ -1008,18 +1008,27 @@ try { Object.assign(SU.config, JSON.parse(fs.readFileSync(SFILE, "utf8"))); } ca
 for (const k of Object.keys(SU_DEFAULTS)) if (!SU.config[k]) SU.config[k] = SU_DEFAULTS[k];
 const suSave = () => fsp.writeFile(SFILE, JSON.stringify(SU.config, null, 2)).catch(() => {});
 
+/* the log feed used to sit in the socket buffer until something else flushed,
+   which made the client log look dead while a cycle was actually running */
+function suSend(rec) {
+  const s = "data: " + JSON.stringify(rec) + "\n\n";
+  for (const c of SU.clients) {
+    try {
+      c.write(s);
+      if (c.socket && c.socket.setNoDelay) c.socket.setNoDelay(true);
+    } catch {}
+  }
+}
 function suLog(msg, cls) {
   const rec = { t: Date.now(), msg: String(msg).slice(0, 400), cls: cls || "" };
   SU.log.push(rec);
   if (SU.log.length > 500) SU.log.shift();
-  const s = "data: " + JSON.stringify({ t: "log", ...rec }) + "\n\n";
-  for (const c of SU.clients) { try { c.write(s); } catch {} }
+  suSend({ t: "log", ...rec });
   return rec;
 }
 function suStage(s) {
   SU.stage = s;
-  const out = "data: " + JSON.stringify({ t: "state", state: suState() }) + "\n\n";
-  for (const c of SU.clients) { try { c.write(out); } catch {} }
+  suSend({ t: "state", state: suState() });
 }
 function suState() {
   return {
@@ -1031,6 +1040,44 @@ function suState() {
     }
   };
 }
+
+/* ---- per-tab network / console recorder, only for the signup tab ---- */
+const NET = { tabId: null, sid: null, on: false, net: [], log: [], hooks: [] };
+const NET_CAP = 220;
+
+function netPush(arr, rec) {
+  arr.push(rec);
+  if (arr.length > NET_CAP) arr.shift();
+}
+function netInstall(targetId) {
+  const sid = sidOf(targetId);
+  if (!sid || NET.sid === sid) return;
+  NET.tabId = targetId;
+  NET.sid = sid;
+  NET.on = true;
+  NET.net = [];
+  NET.log = [];
+  if (!CH.cdp) return;
+  const hNet = p => {
+    if (NET.sid !== p.__sid) return;
+    const url = (p.request && p.request.url) || (p.response && p.response.url) || "";
+    if (p.type === "Network.loadingFailed") netPush(NET.net, { t: Date.now(), k: "fail", url: (p.request || {}).url || "", status: null, err: p.errorText || "" });
+    else if (p.type === "Network.responseReceived" && p.response && p.response.status >= 400)
+      netPush(NET.net, { t: Date.now(), k: "http", url, status: p.response.status, err: "" });
+  };
+  const hLog = p => {
+    const e = p.entry || {};
+    if (e.level !== "error" && e.level !== "warning") return;
+    netPush(NET.log, { t: Date.now(), level: e.level, text: String(e.text || "").slice(0, 300), url: e.url || "" });
+  };
+  const wrap = (fn, tag) => (p, sid2) => { p.__sid = sid2; fn(p); };
+  CH.cdp.on("Network.responseReceived", wrap(hNet, "r"));
+  CH.cdp.on("Network.loadingFailed", wrap(hNet, "f"));
+  CH.cdp.on("Log.entryAdded", wrap(hLog, "l"));
+  CH.cdp.send("Log.enable", {}, sid).catch(() => {});
+}
+function netClear() { NET.net = []; NET.log = []; }
+function netStop() { NET.on = false; NET.tabId = null; NET.sid = null; }
 
 async function suNewAlias() {
   const dom = (SU.config.aliasDomain || "").trim().replace(/^@/, "");
@@ -1371,7 +1418,7 @@ async function suDrive(ven, tuta, baseline, alias, opts) {
 
     if (s.offsite) {
       offsite++;
-      if (offsite > 4) throw new Error("kept landing on an offsite oauth host");
+      if (offsite > 6) throw new Error("kept landing on an offsite oauth host");
       suLog("offsite: " + s.url.slice(0, 60) + " — back to signup", "w");
       await CH.cdp.send("Page.navigate", { url: SIGNUP_URL }, ven).catch(() => {});
       await sleep(3800);
@@ -1494,9 +1541,18 @@ async function suOne(opts = {}) {
   suStage("opening signup");
   const venTarget = await newTarget("about:blank");
   const ven = sidOf(venTarget);
+  netInstall(venTarget);
   await suClearClerk(ven);
   await CH.cdp.send("Page.navigate", { url: SIGNUP_URL }, ven).catch(() => {});
-  await suWait(ven, "document.querySelector('" + EMAIL_SEL + "')", 45000, "the signup email field");
+
+  /* the old version hard-blocked here on one selector for 45s. if Venice paints
+     a protect-check, a consent wall or a two-step form first, that wait expired
+     and the run died before the state machine below ever got a turn. now we only
+     give the page a moment and let suDrive react to whatever actually rendered. */
+  suStage("loading signup");
+  const early = await suWait(ven, "document.body && document.body.innerText.length > 60", 20000, "the signup page to paint").catch(() => false);
+  if (!early) suLog("page is slow to paint — driving anyway", "w");
+  await sleep(600);
   await suClickText(ven, /^(accept|accept all|allow all|got it|agree|ok)$/i).catch(() => {});
 
   suStage("signing up");
@@ -1596,6 +1652,58 @@ function suKick(opts, count, minDelay, maxDelay) {
       if (job === SU.job) { SU.running = false; SU.batch = null; suStage(SU.lastError ? "failed" : "idle"); }
     }
   })();
+}
+
+/* ------------------------------------------------------------------ signup diag */
+async function egressIp() {
+  try {
+    const r = await fetch("https://api.ipify.org?format=json", { signal: AbortSignal.timeout(6000) });
+    const j = await r.json();
+    return j.ip || "unknown";
+  } catch { return "unknown"; }
+}
+
+async function signupDiag() {
+  const venTarget = CH.tabs.find(t => /venice\.ai/.test(t.url))?.id || null;
+  const venSid = venTarget ? sidOf(venTarget) : null;
+  let tab = {};
+  if (venSid) {
+    const url = await CH.cdp.send("Runtime.evaluate", { expression: "location.href", returnByValue: true }, venSid).catch(() => ({}));
+    const title = await CH.cdp.send("Runtime.evaluate", { expression: "document.title", returnByValue: true }, venSid).catch(() => ({}));
+    const html = await CH.cdp.send("Runtime.evaluate", { expression: "document.documentElement.outerHTML", returnByValue: true }, venSid).catch(() => ({}));
+    const clerk = await CH.cdp.send("Runtime.evaluate", {
+      expression: "JSON.stringify([...document.querySelectorAll('script[src]')].map(s => s.src).filter(s => /clerk/i.test(s)))",
+      returnByValue: true
+    }, venSid).catch(() => ({}));
+    const sess = await CH.cdp.send("Runtime.evaluate", { expression: "!!(window.Clerk && window.Clerk.session)", returnByValue: true }, venSid).catch(() => ({}));
+    const body = String(html.result?.value || "");
+    tab = {
+      url: url.result?.value || "",
+      title: title.result?.value || "",
+      session: sess.result?.value === true,
+      clerkScripts: clerk.result?.value || "(none seen)",
+      html: body.slice(0, 24000)
+    };
+  }
+  return {
+    at: Date.now(),
+    egress: await egressIp(),
+    state: suState(),
+    chrome: {
+      running: CH.running, mode: "headful", display: CH.display, displayReady: CH.displayReady,
+      tabs: CH.tabs.length, active: CH.active, viewport: { w: FR.vw, h: FR.vh }, quality: CH.quality,
+      proxy: CH.proxy
+    },
+    venice: {
+      accounts: vState.accounts.length,
+      ready: vReady().length,
+      transport: ciPick() || "not installed",
+      lastError: vState.lastError
+    },
+    veniceTab: tab,
+    net: NET.net.slice(-120),
+    log: SU.log.slice(-200)
+  };
 }
 
 /* ------------------------------------------------------------------ tor over vnc */
@@ -2028,6 +2136,8 @@ const server = http.createServer(async (req, res) => {
       }
     }
     if (p === "/api/signup/state") return json(res, 200, { ...suState(), log: SU.log.slice(-120) });
+    if (p === "/api/signup/diag") return json(res, 200, await signupDiag());
+    if (p === "/api/signup/netclear" && m === "POST") { netClear(); return json(res, 200, { ok: true }); }
     if (p === "/api/signup/start" && m === "POST") {
       const b = parseJson(await readBody(req));
       suKick({ manual: !!b.manual });
@@ -2045,6 +2155,7 @@ const server = http.createServer(async (req, res) => {
     }
     if (p === "/api/signup/log") {
       res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store", connection: "keep-alive" });
+      if (res.socket && res.socket.setNoDelay) res.socket.setNoDelay(true);
       res.write("retry: 1500\n\n");
       SU.clients.add(res);
       res.write("data: " + JSON.stringify({ t: "state", state: suState() }) + "\n\n");
