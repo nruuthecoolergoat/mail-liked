@@ -1270,17 +1270,34 @@ await suWait(sid, "document.querySelector('input[type=password]')", 30000, "the 
 await suFill(sid, "input[type=password]", pass);
 await sleep(350);
 if (!(await suClickText(sid, /^(login|sign ?in|anmelden|next|continue|submit)$/i))) await suEnter(sid);
-await suWait(sid, "!/\/login/.test(location.href) && !document.querySelector('input[type=password]')", 60000, "the inbox");
+const inboxUp = `(() => {
+  if (/\\/login/.test(location.href)) return false;
+  const vis = e => e && e.offsetParent !== null;
+  return ![...document.querySelectorAll("input[type=password]")].some(vis);
+})()`;
+try { await suWait(sid, inboxUp, 60000, "the inbox"); }
+catch (e) {
+  const now = await suEval(sid, "return location.href").catch(() => "");
+  const txt = await suText(sid).catch(() => "");
+  suLog("tuta: not in the inbox after login — " + now.slice(0, 60) + " | " + txt.replace(/\s+/g, " ").slice(0, 160), "e");
+  if (/\/login/.test(now)) throw e;
+  suLog("tuta: url is off the login form, carrying on", "w");
+}
 const t = await suText(sid);
 if (/invalid|wrong|falsch|incorrect/i.test(t.slice(0, 800))) throw new Error("tuta refused the login");
 suLog("tuta: logged in");
 }
 
+/* a live tuta session renders the inbox straight away, but the app keeps a
+   password input mounted inside the login dialog, so testing for its mere
+   presence said "needs login" on an already-loaded inbox and the retry then
+   waited forever. only a VISIBLE password field counts. */
 async function suTutaReady(sid) {
 const u = await suEval(sid, "return location.href");
-const needs = /\/login/.test(u) || await suEval(sid, "return !!document.querySelector('input[type=password]')");
-if (needs) await suTutaLogin(sid);
-await suEnsureList(sid);
+const onLogin = /\/login/.test(u);
+const visPw = await suEval(sid, "return [...document.querySelectorAll('input[type=password]')].some(e => e.offsetParent !== null)").catch(() => false);
+if (onLogin || visPw) await suTutaLogin(sid);
+if (!(await suEnsureList(sid))) suLog("tuta: inbox list not detected — continuing anyway", "w");
 }
 
 /* every visible code, with the HH:MM that sits in front of it */
