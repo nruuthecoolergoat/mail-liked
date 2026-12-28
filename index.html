@@ -1,3 +1,4 @@
+cat > index.html <<'HTML_EOF'
 <!--
   AGENT NOTE — read this before editing
   ./pull.sh is how these two files get into the codespace. It is pulled, never hand-edited.
@@ -299,6 +300,18 @@ border:1px solid var(--vline);border-radius:8px;padding:0 4px}
 background:var(--vwell);border:1px solid var(--vline);border-radius:6px;padding:6px;
 height:118px;overflow-y:auto;white-space:pre-wrap;word-break:break-word;flex:0 0 auto}
 #viewVenice .vlog .e{color:var(--bad)} #viewVenice .vlog .s{color:var(--ok)} #viewVenice .vlog .w{color:var(--warn)}
+
+/* signup panel */
+#viewVenice .vsignup{display:flex;flex-direction:column;gap:5px;border-top:1px solid var(--vline);padding-top:8px}
+#viewVenice .vsignup input[type=text],#viewVenice .vsignup input[type=password],#viewVenice .vsignup input[type=number]{font-size:11px;padding:5px 6px}
+#viewVenice .vsignup .row{gap:5px}
+#viewVenice .vsignup button{font-size:11px;padding:5px 6px;border-radius:5px}
+#viewVenice .vsignup .check{flex:1;min-width:0;font-size:10.5px;text-transform:none;letter-spacing:0}
+#viewVenice .vsignup .vcount{margin-left:0}
+#viewVenice .vsignup .vcount.hot{color:var(--ok);border-color:#1c3a26}
+#viewVenice .vsignup .vcount.bad{color:var(--bad);border-color:#4a2020}
+#viewVenice #vSignLog{height:132px}
+
 #viewVenice .vmain{flex:1;display:flex;flex-direction:column;min-width:0;overflow:hidden}
 #viewVenice .vbar{display:flex;align-items:center;gap:8px;padding:7px 12px;
 border-bottom:1px solid var(--vline);background:var(--vpanel);flex-wrap:wrap}
@@ -527,7 +540,7 @@ max-height:230px;flex-direction:row;flex-wrap:wrap;overflow-y:auto}
 <path d="M16.4 31h7.2L27 44H13z"/>
 <path d="M17.4 43.4h2.4l-.4 13.2h-2.4zM20.2 43.4h2.4l.4 13.2h-2.4z"/>
 </g></svg>
-<span>loli</span> finder <i>v7.6</i>
+<span>loli</span> finder <i>v7.7</i>
 </h1>
 <div>
 <label for="accounts">Accounts (one per line)</label>
@@ -708,8 +721,39 @@ max-height:230px;flex-direction:row;flex-wrap:wrap;overflow-y:auto}
 <input type="range" id="vTarget" min="1" max="10" value="3">
 <button class="primary" id="vProvision">Provision from env keys</button>
 </div>
+<div class="vsignup">
+<div class="vhead"><span class="vlab">signup · tuta + 33mail</span><span class="vcount" id="vSignStage">idle</span></div>
+<input id="vAliasDomain" type="text" placeholder="alias domain — nruututamailcom.33mail.com" spellcheck="false" autocomplete="off">
+<input id="vTutaUser" type="text" placeholder="tuta user — nruu@tutamail.com" spellcheck="false" autocomplete="off">
+<input id="vTutaPass" type="password" placeholder="tuta password" autocomplete="off">
+<div class="row">
+<button id="vSignCfg">save config</button>
+<button id="vSignChrome">boot chrome</button>
+<button id="vSignPage">open page</button>
+</div>
+<div class="row">
+<input id="vBatchN" type="number" min="1" max="20" value="3" title="how many accounts">
+<input id="vBatchLo" type="number" min="5" value="60" title="min delay between cycles (s)">
+<input id="vBatchHi" type="number" min="5" value="120" title="max delay between cycles (s)">
+</div>
+<div class="row">
+<button class="primary" id="vSignStart">sign up one</button>
+<button id="vSignBatch">batch</button>
+<button id="vSignStop" disabled>stop</button>
+</div>
+<div class="row">
+<label class="check"><input id="vSignManual" type="checkbox"><span>manual code</span></label>
+<button id="vSignSmoke" title="one-word chat through the pool">smoke</button>
+</div>
+<div class="vaddmsg" id="vSignAlias"></div>
+<div class="vaddmsg" id="vSignMsg"></div>
+<div class="vlog" id="vSignLog"></div>
+</div>
+<div class="verr" id="vErr" hidden></div>
+<div id="vPool" class="vpool"></div>
+<div id="vProvLog" class="vlog"></div>
 <div class="vadd">
-<label class="vlab">add account <b>cookie</b></label>
+<label class="vlab">add account <b>manual cookie</b></label>
 <textarea id="vCookie" placeholder="__client=eyJhbGciOi… from clerk.venice.ai" spellcheck="false"></textarea>
 <div class="row">
 <input id="vLabel" type="text" placeholder="label">
@@ -718,9 +762,6 @@ max-height:230px;flex-direction:row;flex-wrap:wrap;overflow-y:auto}
 </div>
 <div class="vaddmsg" id="vAddMsg"></div>
 </div>
-<div class="verr" id="vErr" hidden></div>
-<div id="vPool" class="vpool"></div>
-<div id="vProvLog" class="vlog"></div>
 </div>
 <div class="vmain">
 <div class="vbar">
@@ -863,9 +904,9 @@ window.dispatchEvent(new Event("rfb-ready"));
 </script>
 <script>
 "use strict";
-/* loli-finder-v7.6 capability: LIKER_HOSTS VENICE_POOL VENICE_DIAG CLERK_POOL VENICE_COOKIE_CHECK UNDATED_SECTION CHROME_HEADFUL CHROME_TABS CHROME_FULLSCREEN CHROME_DL_INDEX CHROME_STEALTH CHROME_PROXY CHROME_RAWFrames CHROME_POINTER CHROME_CURSOR CHROME_QUALITY TOR_VNC TOR_BOOTSTRAP TOR_FRESH_DISPLAY VNC_FALLBACK TOR_SCALE_FLOOR NOTES_VAULT NOTES_TABS PAD_SYNC FEED_INAPP_OPEN XVFB_MANAGED */
-const VERSION = "7.6";
-const BUILD = "v7.6-clerk-pool";
+/* loli-finder-v7.7 capability: LIKER_HOSTS VENICE_POOL VENICE_DIAG CLERK_POOL VENICE_COOKIE_CHECK UNDATED_SECTION CHROME_HEADFUL CHROME_TABS CHROME_FULLSCREEN CHROME_DL_INDEX CHROME_STEALTH CHROME_PROXY CHROME_RAWFrames CHROME_POINTER CHROME_CURSOR CHROME_QUALITY TOR_VNC TOR_BOOTSTRAP TOR_FRESH_DISPLAY VNC_FALLBACK TOR_SCALE_FLOOR NOTES_VAULT NOTES_TABS PAD_SYNC FEED_INAPP_OPEN XVFB_MANAGED SIGNUP_PANEL SIGNUP_SSE SIGNUP_BATCH SIGNUP_SMOKE */
+const VERSION = "7.7";
+const BUILD = "v7.7-signup-routes";
 const LIKER_CAP = 10;
 const LIKER_TIMEOUT = 20000;
 const LIKER_MAX_INFLIGHT = 3;
@@ -955,6 +996,12 @@ L.push(JSON.stringify({ running: T.running, status: T.status, error: T.error, co
 L.push("");
 L.push("-- notes --");
 L.push(JSON.stringify({ tabs: N.tabs.length, active: N.active, chars: ($("#nText").value || "").length, encrypted: nt ? nt.enc : null, unlocked: !!(nt && nt.k), remote: N.remote, rev: nt ? nt.rev : null }, null, 2));
+L.push("");
+L.push("-- signup --");
+L.push(JSON.stringify({ config: { aliasDomain: S.cfg.aliasDomain, tutaUser: S.cfg.tutaUser, tutaPassSet: !!S.cfg.tutaPassSet }, state: S.state, manual: $("#vSignManual").checked, batchN: $("#vBatchN").value, batchLo: $("#vBatchLo").value, batchHi: $("#vBatchHi").value }, null, 2));
+L.push("");
+L.push("-- signup log (client view) --");
+L.push([...$("#vSignLog").children].map(d => d.textContent).join("\n").slice(-8000) || "(none)");
 L.push("");
 L.push("-- venice config --");
 L.push(JSON.stringify({ target: V.target, model: V.model, pinned: V.pinned, streaming: V.streaming,
@@ -3688,6 +3735,168 @@ $("#vAddAcct").disabled = false;
 }
 }
 
+/* ---------- signup panel ---------- */
+const S = {
+cfg: { aliasDomain: "", tutaUser: "", tutaPassSet: false },
+state: null, poll: null, es: null, lastRunning: false
+};
+
+const sMsg = (t, cls) => {
+const el = $("#vSignMsg");
+el.textContent = t || "";
+el.className = "vaddmsg" + (cls ? " " + cls : "");
+};
+const sAlias = t => { $("#vSignAlias").textContent = t || ""; };
+
+function sLine(msg, cls){
+const box = $("#vSignLog");
+const d = document.createElement("div");
+if(cls) d.className = cls;
+d.textContent = "[" + new Date().toLocaleTimeString() + "] " + msg;
+box.appendChild(d);
+box.scrollTop = 1e9;
+while(box.children.length > 300) box.removeChild(box.firstChild);
+}
+
+function sPaintState(st){
+if(!st) return;
+S.state = st;
+const chip = $("#vSignStage");
+const stage = st.stage || "idle";
+chip.textContent = st.batch ? stage + " " + st.batch.done + "/" + st.batch.total : stage;
+chip.className = "vcount" + (stage === "failed" ? " bad" : st.running ? " hot" : "");
+const busy = !!st.running;
+$("#vSignStart").disabled = busy;
+$("#vSignBatch").disabled = busy;
+$("#vSignStop").disabled = !busy;
+sAlias(st.alias ? "alias " + st.alias : "");
+if(st.lastError) sMsg(st.lastError, "bad");
+if(S.lastRunning && !busy){
+vRefreshPool();
+if(st.lastError) sLine("stopped after a failure", "e");
+}
+S.lastRunning = busy;
+}
+
+function sStream(){
+if(S.es) return;
+S.es = new EventSource("./api/signup/log");
+S.es.onmessage = ev => {
+let m;
+try{ m = JSON.parse(ev.data); }catch{ return; }
+if(m.t === "log") sLine(m.msg, m.cls);
+else if(m.t === "state") sPaintState(m.state);
+};
+S.es.onerror = () => {};
+}
+
+async function sLoadCfg(){
+try{
+const r = await fetch("./api/signup/config", { cache: "no-store" });
+if(!r.ok) throw new Error("HTTP " + r.status);
+const j = await r.json();
+S.cfg = j;
+if(j.aliasDomain && !$("#vAliasDomain").value) $("#vAliasDomain").value = j.aliasDomain;
+if(j.tutaUser && !$("#vTutaUser").value) $("#vTutaUser").value = j.tutaUser;
+$("#vTutaPass").placeholder = j.tutaPassSet ? "tuta password (stored — blank keeps it)" : "tuta password";
+}catch(err){
+sLine("config load failed: " + err.message, "e");
+}
+}
+
+async function sSaveCfg(){
+const body = {
+aliasDomain: $("#vAliasDomain").value.trim(),
+tutaUser: $("#vTutaUser").value.trim()
+};
+const pw = $("#vTutaPass").value;
+if(pw) body.tutaPass = pw;
+const r = await fetch("./api/signup/config", {
+method: "POST", headers: { "content-type": "application/json" },
+body: JSON.stringify(body)
+});
+const j = await r.json().catch(() => ({}));
+if(!r.ok) throw new Error(j.error || ("HTTP " + r.status));
+S.cfg = j;
+$("#vTutaPass").value = "";
+$("#vTutaPass").placeholder = "tuta password (stored — blank keeps it)";
+return j;
+}
+
+async function sKick(batch){
+try{
+if(!$("#vAliasDomain").value.trim()) throw new Error("alias domain is empty");
+if(!batch && !$("#vTutaUser").value.trim() && !$("#vSignManual").checked) throw new Error("tuta user is empty");
+await sSaveCfg();
+const body = batch
+? { count: +$("#vBatchN").value || 1, minDelay: +$("#vBatchLo").value || 60, maxDelay: +$("#vBatchHi").value || 120 }
+: { manual: $("#vSignManual").checked };
+const r = await fetch(batch ? "./api/signup/batch" : "./api/signup/start", {
+method: "POST", headers: { "content-type": "application/json" },
+body: JSON.stringify(body)
+});
+const j = await r.json().catch(() => ({}));
+if(!r.ok) throw new Error(j.error || ("HTTP " + r.status));
+sMsg(batch ? "batch queued" : "started", "ok");
+sLine(batch ? "batch queued" : "signup started", "s");
+if(j.state) sPaintState(j.state);
+sStream();
+}catch(err){
+sMsg(err.message, "bad");
+sLine(err.message, "e");
+}
+}
+
+async function sPoll(){
+if($("#viewVenice").hidden) return;
+try{
+const r = await fetch("./api/signup/state", { cache: "no-store" });
+if(!r.ok) return;
+const j = await r.json();
+sPaintState(j);
+}catch{}
+}
+
+function sOnShow(){
+sStream();
+sLoadCfg();
+sPoll();
+if(S.poll) clearInterval(S.poll);
+S.poll = setInterval(sPoll, 5000);
+}
+
+$("#vSignCfg").onclick = async () => {
+$("#vSignCfg").disabled = true;
+try{ await sSaveCfg(); sMsg("config saved", "ok"); sLine("config saved", "s"); }
+catch(err){ sMsg(err.message, "bad"); }
+finally{ $("#vSignCfg").disabled = false; }
+};
+$("#vSignStart").onclick = () => sKick(false);
+$("#vSignBatch").onclick = () => sKick(true);
+$("#vSignStop").onclick = async () => {
+try{ await fetch("./api/signup/stop", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" }); sMsg("stop requested", "bad"); }
+catch(err){ sMsg(err.message, "bad"); }
+};
+$("#vSignChrome").onclick = () => cStart().catch(() => {});
+$("#vSignPage").onclick = () => openInChrome("https://venice.ai/sign-up").catch(err => sMsg(err.message, "bad"));
+$("#vSignSmoke").onclick = async () => {
+$("#vSignSmoke").disabled = true;
+sMsg("smoke…");
+try{
+const r = await fetch("./api/signup/smoke", { method: "POST" });
+const txt = await r.text();
+if(!r.ok) throw new Error((txt || "").slice(0, 200) || ("HTTP " + r.status));
+const flat = txt.replace(/^data:\s*/gm, "").replace(/\[DONE\]/g, "").replace(/\s+/g, " ").trim();
+sMsg("smoke ok — " + (flat.slice(0, 140) || "empty body"), "ok");
+sLine("smoke ok", "s");
+}catch(err){
+sMsg("smoke failed: " + err.message, "bad");
+sLine("smoke failed: " + err.message, "e");
+}finally{
+$("#vSignSmoke").disabled = false;
+}
+};
+
 function vAttach(files){
 for(const f of files){
 if(!f.type.startsWith("image/")) continue;
@@ -3905,7 +4114,7 @@ if(e.key === "Enter" && (e.ctrlKey || e.metaKey)){ e.preventDefault(); vAddAccou
 $("#vDiagCopy").onclick = copyBundle;
 $("#vDiagDl").onclick = async () => {
 const server = await vServerDiag();
-const blob = new Blob([JSON.stringify({ env: diag.env, events: vd.events, notes: vd.notes, convo: V.convo, server }, null, 2)], { type:"application/json" });
+const blob = new Blob([JSON.stringify({ env: diag.env, events: vd.events, notes: vd.notes, convo: V.convo, signup: S.state, server }, null, 2)], { type:"application/json" });
 const a = document.createElement("a");
 a.href = URL.createObjectURL(blob);
 a.download = "venice-diag-" + Date.now() + ".json";
@@ -3916,6 +4125,7 @@ $("#vDiagClear").onclick = () => { vd.events = []; vd.notes = []; vLog("venice d
 function vOnShow(){
 vRenderConvo();
 vRefreshPool();
+sOnShow();
 if(V.poll) clearInterval(V.poll);
 V.poll = setInterval(() => { if(!$("#viewVenice").hidden) vRefreshPool(); }, 12000);
 }
@@ -3924,6 +4134,7 @@ vLoadConvo();
 vRenderConvo();
 vPaintAtt();
 vPaintPool();
+sLoadCfg();
 
 /* ================= notes ================= */
 const N = { tabs: [], active: null, timer: null, remote: false };
@@ -4376,7 +4587,7 @@ $("#diagOn").onchange = e => { diag.on = e.target.checked; };
 $("#diagCopy").onclick = copyBundle;
 $("#diagDl").onclick = async () => {
 const server = await vServerDiag();
-const blob = new Blob([JSON.stringify({ env: diag.env, events: diag.events, verdicts: diag.verdicts, probe: diag.probe, funnel: diag.funnel, notes: diag.notes, liker: diag.liker, likers: [...likersCache], feed: state.items.slice(0,60), venice: { events: vd.events, notes: vd.notes, server } }, null, 2)], { type:"application/json" });
+const blob = new Blob([JSON.stringify({ env: diag.env, events: diag.events, verdicts: diag.verdicts, probe: diag.probe, funnel: diag.funnel, notes: diag.notes, liker: diag.liker, likers: [...likersCache], feed: state.items.slice(0,60), signup: S.state, venice: { events: vd.events, notes: vd.notes, server } }, null, 2)], { type:"application/json" });
 const a = document.createElement("a");
 a.href = URL.createObjectURL(blob);
 a.download = "mailru-diag-" + Date.now() + ".json";
@@ -4435,3 +4646,4 @@ log("build " + BUILD + " ready");
 </script>
 </body>
 </html>
+HTML_EOF
