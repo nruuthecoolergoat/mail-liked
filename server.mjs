@@ -24,7 +24,7 @@ import { fileURLToPath } from "node:url";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 8787);
-const BUILD_ID = "v7.17-surf";
+const BUILD_ID = "v7.18-015432";
 let LAST_PROBE = null;
 let PROBE_HITS = 0; // SURFPROBE
 const DATA = path.join(HERE, ".data");
