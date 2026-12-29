@@ -4328,4 +4328,32 @@ render();
 log("build " + BUILD + " ready");
 </script>
 
+
+<div id="diagWrap" style="position:fixed;top:8px;right:8px;z-index:99999;font:12px ui-monospace,monospace">
+ <button id="diagBtn" style="background:#111;color:#0f0;border:1px solid #0f0;padding:4px 8px;cursor:pointer">DIAG</button>
+ <div id="diagBox" style="display:none;margin-top:6px;background:#000;color:#ddd;border:1px solid #444;padding:6px;width:520px">
+  <textarea id="diagOut" style="width:100%;height:260px;background:#000;color:#ddd;border:1px solid #333;font:11px ui-monospace,monospace"></textarea>
+  <div style="margin-top:4px">
+   <button id="diagCopy" style="background:#111;color:#0f0;border:1px solid #0f0;padding:2px 6px">copy</button>
+   <button id="diagClose" style="background:#111;color:#888;border:1px solid #444;padding:2px 6px">close</button>
+  </div>
+ </div>
+</div>
+<script>
+(function(){
+ function gl(){try{var c=document.createElement('canvas');var g=c.getContext('webgl')||c.getContext('experimental-webgl');if(!g)return 'null';var d=g.getExtension('WEBGL_debug_renderer_info');return d?g.getParameter(d.UNMASKED_RENDERER_WEBGL):'no-ext';}catch(e){return 'err:'+e.message}}
+ function fonts(){try{var c=document.createElement('canvas').getContext('2d');c.font='16px monospace';var t='mmmmmmmmmmlli';var base=c.measureText(t).width;var list=['Arial','Helvetica','DejaVu Sans','Liberation Sans','Noto Sans','Carlito','Caladea','FreeSans','Unifont','Segoe UI','Roboto'];var n=0;for(var i=0;i<list.length;i++){c.font='16px "'+list[i]+'", monospace';if(Math.abs(c.measureText(t).width-base)>0.1)n++;}return n+'/'+list.length;}catch(e){return 'err'}}
+ document.getElementById('diagBtn').onclick=async function(){
+  var o={ts:new Date().toISOString(),ua:navigator.userAgent,webdriver:navigator.webdriver,platform:navigator.platform,langs:(navigator.languages||[]).join(','),plugins:navigator.plugins.length,ih:innerHeight,iw:innerWidth,ow:outerWidth,oh:outerHeight,sw:screen.width,sh:screen.height,saw:screen.availWidth,sah:screen.availHeight,dpr:devicePixelRatio,hasFocus:document.hasFocus(),vis:document.visibilityState,webgl:gl(),fontsMatch:fonts(),tz:Intl.DateTimeFormat().resolvedOptions().timeZone,path:location.pathname};
+  try{var r=await fetch('/api/version');o.serverBuild=(await r.text()).slice(0,120);}catch(e){o.serverBuild='err:'+e.message}
+  var fr=[].slice.call(document.querySelectorAll('iframe')).map(function(f){return f.src.slice(0,110)});o.iframes=fr.length;o.frameSrcs=fr;
+  var tk=document.querySelector('[name="cf-turnstile-response"]');o.turnstileToken=!!tk&&tk.value.length>0;
+  document.getElementById('diagBox').style.display='block';
+  document.getElementById('diagOut').value=JSON.stringify(o,null,1);
+ };
+ document.getElementById('diagCopy').onclick=function(){var t=document.getElementById('diagOut');t.select();document.execCommand('copy');};
+ document.getElementById('diagClose').onclick=function(){document.getElementById('diagBox').style.display='none';};
+})();
+</script>
+
 </body> </html>
