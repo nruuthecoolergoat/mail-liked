@@ -865,6 +865,8 @@ CH.display = XV;
 CH.displayReady = displayLive(XV);
 const args = [
 "--no-sandbox", "--remote-debugging-port=9222",
+    "--disable-blink-features=AutomationControlled",
+    "--enable-unsafe-swiftshader",
 "--user-data-dir=" + PROFILE,
 "--no-first-run", "--no-default-browser-check", "--no-service-autorun",
 "--disable-blink-features=AutomationControlled",
@@ -875,7 +877,7 @@ const args = [
 "--force-device-scale-factor=" + CH.dpr,
 "--disable-backgrounding-occluded-windows", "--disable-renderer-backgrounding",
 "--disable-background-timer-throttling",
-"--window-size=1440,900", "--window-position=0,0",
+"--window-size=1280,890", "--window-position=0,0",
 "--lang=en-US", "--accept-lang=en-US,en;q=0.9",
 "--user-agent=" + UA,
 "about:blank"
@@ -2635,3 +2637,33 @@ console.log("venice accounts: " + vState.accounts.length);
 console.log("signup alias domain: " + (SU.config.aliasDomain || "unset"));
 console.log("running as root: " + AS_ROOT);
 });
+// --- v7.16 browser surface -------------------------------------------------
+// innerHeight 1000 against a 330px window, screen 1280x582, no focus and a
+// dead WebGL context is a geometry Cloudflare can flag. Make the numbers
+// agree with the real window and keep the page focused.
+
+async function su16Prepare(cdp) {
+  await cdp.send('Emulation.setFocusEmulationEnabled', { enabled: true }).catch(() => {});
+  let w = 1280, h = 800;
+  const wt = await cdp.send('Browser.getWindowForTarget', {}).catch(() => null);
+  const wid = wt && wt.result && wt.result.windowId;
+  if (wid) {
+    const b = (wt.result && wt.result.bounds) || {};
+    if ((b.width || 0) < 1000 || (b.height || 0) < 700) {
+      await cdp.send('Browser.setWindowBounds', { windowId: wid, bounds: { width: 1280, height: 890, windowState: 'normal' } }).catch(() => {});
+      await su15Sleep(500);
+    }
+    const b2 = await cdp.send('Browser.getWindowBounds', { windowId: wid }).catch(() => null);
+    const bb = (b2 && b2.result && b2.result.bounds) || null;
+    if (bb && bb.width) { w = Math.max(1000, bb.width); h = Math.max(700, (bb.height || 890) - 90); }
+  }
+  await cdp.send('Emulation.setDeviceMetricsOverride', {
+    width: w, height: h, deviceScaleFactor: 1, mobile: false,
+    screenWidth: w, screenHeight: h, positionX: 0, positionY: 0,
+  }).catch(() => {});
+  const r = await cdp.send('Runtime.evaluate', {
+    returnByValue: true,
+    expression: "JSON.stringify({iw:innerWidth,ih:innerHeight,ow:outerHeight,sw:screen.width,sh:screen.height,dpr:devicePixelRatio,wd:navigator.webdriver,focus:document.hasFocus()})",
+  }).catch(() => null);
+  su15Log('surface ' + ((r && r.result && r.result.value) || 'unavailable'));
+}

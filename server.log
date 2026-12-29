@@ -1,7 +1,11 @@
-2026-12-24T07:00:24.405Z server error listen EADDRINUSE: address already in use :::8787
-nohup: ignoring input
-on 8787
-nohup: ignoring input
-on 8787
-nohup: ignoring input
-on 8787 build v5.6-server
+loli finder server on http://localhost:8787
+build: v7.9-signup-reset
+chrome bin: /usr/bin/google-chrome-stable
+proxy: none
+frame quality: 78 dpr: 1
+tor browser: installed
+novnc: /usr/share/novnc
+curl-impersonate: /workspaces/mail-liked/.data/ci/curl_chrome154
+venice accounts: 1
+signup alias domain: nruututamailcom.33mail.com
+running as root: false
