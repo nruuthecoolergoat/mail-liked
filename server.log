@@ -1,5 +1,5 @@
 loli finder server on http://localhost:8787
-build: v7.13-session
+build: v7.17-surf
 chrome bin: /usr/bin/google-chrome-stable
 proxy: none
 frame quality: 78 dpr: 1

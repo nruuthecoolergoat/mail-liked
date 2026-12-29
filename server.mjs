@@ -2715,5 +2715,7 @@ async function su16Prepare(cdp) {
     returnByValue: true,
     expression: "JSON.stringify({iw:innerWidth,ih:innerHeight,ow:outerWidth,oh:outerHeight,sw:screen.width,sh:screen.height,saw:screen.availWidth,sah:screen.availHeight,dpr:devicePixelRatio,wd:navigator.webdriver,focus:document.hasFocus()})",
   }).catch(() => null);
-  su15Log('surface ' + ((r && r.result && r.result.value) || 'unavailable'));
+  const sv = (r && r.result && r.result.value) || 'unavailable';
+  try { const so = JSON.parse(sv); so.src = 'su16Prepare'; so.at = Date.now(); LAST_PROBE = so; PROBE_HITS++; } catch (e) {} // su16Prepare capture
+  su15Log('surface ' + sv);
 }

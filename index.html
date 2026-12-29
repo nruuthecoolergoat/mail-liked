@@ -4351,9 +4351,10 @@ log("build " + BUILD + " ready");
   var tk=document.querySelector('[name="cf-turnstile-response"]');o.turnstileToken=!!tk&&tk.value.length>0;
   document.getElementById('diagBox').style.display='block';
   document.getElementById('diagOut').value=JSON.stringify(o,null,1);
+  clearInterval(window.__dg);window.__dg=setInterval(function(){document.getElementById('diagBtn').click()},2000);
  };
  document.getElementById('diagCopy').onclick=function(){var t=document.getElementById('diagOut');t.select();document.execCommand('copy');};
- document.getElementById('diagClose').onclick=function(){document.getElementById('diagBox').style.display='none';};
+ document.getElementById('diagClose').onclick=function(){clearInterval(window.__dg);document.getElementById('diagBox').style.display='none';};
 })();
 </script>
 
