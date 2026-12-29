@@ -24,7 +24,9 @@ import { fileURLToPath } from "node:url";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 8787);
-const BUILD_ID = "v7.13-session";
+const BUILD_ID = "v7.17-surf";
+let LAST_PROBE = null;
+let PROBE_HITS = 0; // SURFPROBE
 const DATA = path.join(HERE, ".data");
 const DL = path.join(DATA, "downloads");
 const PADS = path.join(DATA, "pads");
@@ -737,9 +739,38 @@ await s.send("Emulation.setHardwareConcurrencyOverride", { hardwareConcurrency: 
 await s.send("Emulation.setTimezoneOverride", { timezoneId: "America/New_York" }, sid).catch(() => {});
 await s.send("Emulation.setLocaleOverride", { locale: "en-US" }, sid).catch(() => {});
 await s.send("Network.setExtraHTTPHeaders", { headers: { "accept-language": "en-US,en;q=0.9" } }, sid).catch(() => {});
+function surfBody() {
+  try {
+    Object.defineProperty(screen, 'availHeight', { get: () => 728, configurable: true });
+    Object.defineProperty(screen, 'availWidth', { get: () => 1366, configurable: true });
+  } catch (e) {}
+  let n = 0;
+  function gl() { try { const c = document.createElement('canvas'); const g = c.getContext('webgl'); if (!g) return 'null'; const d = g.getExtension('WEBGL_debug_renderer_info'); return d ? g.getParameter(d.UNMASKED_RENDERER_WEBGL) : 'no-ext'; } catch (e) { return 'err'; } }
+  function send() {
+    if (n > 60) return;
+    n++;
+    const tk = document.querySelector('input[name="cf-turnstile-response"],textarea[name="cf-turnstile-response"]');
+    const fr = [].slice.call(document.querySelectorAll('iframe')).map(f => (f.src || '').slice(0, 120));
+    const wd = document.querySelector('.cf-turnstile, #cf-turnstile, [data-sitekey]');
+    const o = {
+      t: new Date().toISOString(), host: location.host, path: location.pathname,
+      ih: innerHeight, iw: innerWidth, ow: outerWidth, oh: outerHeight,
+      sw: screen.width, sh: screen.height, saw: screen.availWidth, sah: screen.availHeight,
+      wd: navigator.webdriver, focus: document.hasFocus(), vis: document.visibilityState,
+      webgl: gl(), iframes: fr.length, frameSrcs: fr,
+      token: !!(tk && tk.value && tk.value.length > 10),
+      widget: wd ? (wd.innerText || '').slice(0, 140) : '',
+      body: (document.body ? (document.body.innerText || '') : '').slice(0, 400),
+    };
+    try { fetch('http://127.0.0.1:8080/api/probe', { method: 'POST', mode: 'cors', headers: { 'Content-Type': 'text/plain' }, body: JSON.stringify(o), keepalive: true }).catch(() => {}); } catch (e) {}
+  }
+  send();
+  setInterval(send, 1500);
+}
 await s.send("Page.addScriptToEvaluateOnNewDocument", { source: srcOf(stealthBody) }, sid).catch(() => {});
 await s.send("Runtime.addBinding", { name: "__vcur" }, sid).catch(() => {});
 await s.send("Page.addScriptToEvaluateOnNewDocument", { source: srcOf(cursorBody) }, sid).catch(() => {});
+await s.send("Page.addScriptToEvaluateOnNewDocument", { source: srcOf(surfBody) }, sid).catch(() => {});
 await s.send("Runtime.evaluate", { expression: srcOf(cursorBody) }, sid).catch(() => {});
 }
 
@@ -2272,6 +2303,19 @@ res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control"
 return res.end(html);
 }
 if (p === "/fetch") return await handleFetch(req, res, u);
+if (p === "/api/probe") {
+  res.setHeader("Access-Control-Allow-Origin", "*");
+  res.setHeader("Access-Control-Allow-Headers", "*");
+  if (req.method === "OPTIONS") { res.writeHead(204); return res.end(); }
+  let bd = "";
+  req.on("data", (c) => { bd += c; if (bd.length > 200000) req.destroy(); });
+  req.on("end", () => {
+    try { const o = JSON.parse(bd); o.at = Date.now(); LAST_PROBE = o; PROBE_HITS++; } catch (e) {}
+    return json(res, 200, { ok: true });
+  });
+  return;
+}
+if (p === "/api/diag") return json(res, 200, { build: BUILD_ID, hits: PROBE_HITS, last: LAST_PROBE });
 if (p === "/api/version") return json(res, 200, { version: "7.9", build: BUILD_ID });
 
 if (p === "/vnc/ws") return json(res, 426, { error: "upgrade required" });
@@ -2644,26 +2688,32 @@ console.log("running as root: " + AS_ROOT);
 
 async function su16Prepare(cdp) {
   await cdp.send('Emulation.setFocusEmulationEnabled', { enabled: true }).catch(() => {});
-  let w = 1280, h = 800;
+  const SW = 1366, SH = 768;
+  let w = 1280, h = 640;
   const wt = await cdp.send('Browser.getWindowForTarget', {}).catch(() => null);
   const wid = wt && wt.result && wt.result.windowId;
   if (wid) {
     const b = (wt.result && wt.result.bounds) || {};
-    if ((b.width || 0) < 1000 || (b.height || 0) < 700) {
-      await cdp.send('Browser.setWindowBounds', { windowId: wid, bounds: { width: 1280, height: 890, windowState: 'normal' } }).catch(() => {});
-      await su15Sleep(500);
+    if ((b.width || 0) < 1240 || (b.height || 0) < 780) {
+      await cdp.send('Browser.setWindowBounds', { windowId: wid, bounds: { width: 1280, height: 830, windowState: 'normal' } }).catch(() => {});
+      await su15Sleep(600);
     }
     const b2 = await cdp.send('Browser.getWindowBounds', { windowId: wid }).catch(() => null);
     const bb = (b2 && b2.result && b2.result.bounds) || null;
-    if (bb && bb.width) { w = Math.max(1000, bb.width); h = Math.max(700, (bb.height || 890) - 90); }
+    if (bb && bb.width) {
+      w = Math.min(1280, Math.max(1000, bb.width));
+      h = Math.min(640, Math.max(520, (bb.height || 830) - 90));
+    }
   }
   await cdp.send('Emulation.setDeviceMetricsOverride', {
     width: w, height: h, deviceScaleFactor: 1, mobile: false,
-    screenWidth: w, screenHeight: h, positionX: 0, positionY: 0,
+    screenWidth: SW, screenHeight: SH,
+    positionX: 0, positionY: 0,
+    screenOrientation: { type: 'landscapePrimary', angle: 0 },
   }).catch(() => {});
   const r = await cdp.send('Runtime.evaluate', {
     returnByValue: true,
-    expression: "JSON.stringify({iw:innerWidth,ih:innerHeight,ow:outerHeight,sw:screen.width,sh:screen.height,dpr:devicePixelRatio,wd:navigator.webdriver,focus:document.hasFocus()})",
+    expression: "JSON.stringify({iw:innerWidth,ih:innerHeight,ow:outerWidth,oh:outerHeight,sw:screen.width,sh:screen.height,saw:screen.availWidth,sah:screen.availHeight,dpr:devicePixelRatio,wd:navigator.webdriver,focus:document.hasFocus()})",
   }).catch(() => null);
   su15Log('surface ' + ((r && r.result && r.result.value) || 'unavailable'));
 }

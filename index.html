@@ -4345,6 +4345,7 @@ log("build " + BUILD + " ready");
  function fonts(){try{var c=document.createElement('canvas').getContext('2d');c.font='16px monospace';var t='mmmmmmmmmmlli';var base=c.measureText(t).width;var list=['Arial','Helvetica','DejaVu Sans','Liberation Sans','Noto Sans','Carlito','Caladea','FreeSans','Unifont','Segoe UI','Roboto'];var n=0;for(var i=0;i<list.length;i++){c.font='16px "'+list[i]+'", monospace';if(Math.abs(c.measureText(t).width-base)>0.1)n++;}return n+'/'+list.length;}catch(e){return 'err'}}
  document.getElementById('diagBtn').onclick=async function(){
   var o={ts:new Date().toISOString(),ua:navigator.userAgent,webdriver:navigator.webdriver,platform:navigator.platform,langs:(navigator.languages||[]).join(','),plugins:navigator.plugins.length,ih:innerHeight,iw:innerWidth,ow:outerWidth,oh:outerHeight,sw:screen.width,sh:screen.height,saw:screen.availWidth,sah:screen.availHeight,dpr:devicePixelRatio,hasFocus:document.hasFocus(),vis:document.visibilityState,webgl:gl(),fontsMatch:fonts(),tz:Intl.DateTimeFormat().resolvedOptions().timeZone,path:location.pathname};
+  try{o.probe=await (await fetch('/api/diag')).json();}catch(e){o.probe='err:'+e.message}
   try{var r=await fetch('/api/version');o.serverBuild=(await r.text()).slice(0,120);}catch(e){o.serverBuild='err:'+e.message}
   var fr=[].slice.call(document.querySelectorAll('iframe')).map(function(f){return f.src.slice(0,110)});o.iframes=fr.length;o.frameSrcs=fr;
   var tk=document.querySelector('[name="cf-turnstile-response"]');o.turnstileToken=!!tk&&tk.value.length>0;
